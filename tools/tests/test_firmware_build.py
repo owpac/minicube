@@ -7,6 +7,7 @@ from minicube_tools.firmware_build import (
     WifiCredentials,
     build_firmware_image,
     load_wifi_credentials,
+    package_environment,
 )
 from minicube_tools.project import ProjectPaths
 
@@ -97,3 +98,55 @@ def test_build_firmware_image_refuses_an_unknown_package(
         build_firmware_image(
             ProjectPaths(root=tmp_path), "other", credentials, {}
         )
+
+
+def _write_settings(paths: ProjectPaths, *relative_paths: str) -> None:
+    for relative_path in relative_paths:
+        settings_path = paths.firmware / relative_path
+        settings_path.parent.mkdir(parents=True, exist_ok=True)
+        settings_path.write_text("CONFIG_DEMO=y\n", encoding="utf-8")
+
+
+def test_package_environment_keeps_the_environment_of_minicube(
+    tmp_path: Path,
+) -> None:
+    paths = ProjectPaths(root=tmp_path)
+    environment = {"CARGO_TARGET_DIR": "/demo/target", "PATH": "/demo/bin"}
+
+    result = package_environment(paths, "minicube", environment)
+
+    assert result == {
+        "CARGO_TARGET_DIR": "/demo/target",
+        "PATH": "/demo/bin",
+    }
+
+
+def test_package_environment_adds_the_settings_of_the_bench(
+    tmp_path: Path,
+) -> None:
+    paths = ProjectPaths(root=tmp_path)
+    _write_settings(paths, "sdkconfig.defaults", "bench/sdkconfig.defaults")
+    environment = {"CARGO_TARGET_DIR": "/demo/target", "PATH": "/demo/bin"}
+
+    result = package_environment(paths, "minicube-bench", environment)
+
+    assert result == {
+        "CARGO_TARGET_DIR": str(
+            tmp_path / "work/firmware/target-minicube-bench"
+        ),
+        "ESP_IDF_SDKCONFIG_DEFAULTS": (
+            f"{tmp_path / 'firmware/sdkconfig.defaults'};"
+            f"{tmp_path / 'firmware/bench/sdkconfig.defaults'}"
+        ),
+        "PATH": "/demo/bin",
+    }
+
+
+def test_package_environment_refuses_missing_bench_settings(
+    tmp_path: Path,
+) -> None:
+    paths = ProjectPaths(root=tmp_path)
+    _write_settings(paths, "sdkconfig.defaults")
+
+    with pytest.raises(FirmwareBuildError, match=r"bench/sdkconfig\.defaults"):
+        package_environment(paths, "minicube-bench", {})

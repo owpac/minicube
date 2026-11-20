@@ -24,6 +24,7 @@ __all__ = [
     "WifiCredentials",
     "build_firmware_image",
     "load_wifi_credentials",
+    "package_environment",
 ]
 
 SSID_KEY = "a"
@@ -35,7 +36,17 @@ MAX_SSID_BYTES = 32
 MAX_PASSWORD_BYTES = 64
 
 # Binary packages of the cargo workspace in firmware/.
-FIRMWARE_PACKAGES = ("minicube", "minicube-rescue")
+FIRMWARE_PACKAGES = ("minicube", "minicube-bench", "minicube-rescue")
+TARGET_FOLDER_VARIABLE = "CARGO_TARGET_DIR"
+SDKCONFIG_DEFAULTS_VARIABLE = "ESP_IDF_SDKCONFIG_DEFAULTS"
+# ESP-IDF settings of all the packages, relative to firmware/.
+SHARED_SDKCONFIG_DEFAULTS = Path("sdkconfig.defaults")
+# ESP-IDF settings that only one package adds, relative to firmware/.
+# ESP-IDF builds one time for each set of settings. Thus each of these
+# packages has its own target folder.
+PACKAGE_SDKCONFIG_DEFAULTS = {
+    "minicube-bench": Path("bench/sdkconfig.defaults"),
+}
 ELF_FOLDER_IN_TARGET = Path("xtensa-esp32-espidf/release")
 # The official application has 2 149 008 bytes, so each OTA partition
 # has this size or more. The limit keeps a margin.
@@ -168,6 +179,58 @@ def _convert_elf_to_image(elf_path: Path, image_path: Path) -> None:
     )
 
 
+def package_environment(
+    paths: ProjectPaths,
+    package: str,
+    environment: Mapping[str, str],
+) -> dict[str, str]:
+    """Return the build environment of a firmware package.
+
+    A package of `PACKAGE_SDKCONFIG_DEFAULTS` gets the shared ESP-IDF
+    settings, then its own settings, and the target folder
+    `work/firmware/target-<package>`. The other packages keep the
+    environment and the settings of `firmware/.cargo/config.toml`.
+
+    esp-idf-sys ignores a missing settings file without a message.
+    Thus the function makes sure that each file exists.
+
+    Args:
+        paths: Paths of the repository.
+        package: Name of a binary package of the cargo workspace.
+        environment: Environment from `rust_environment`.
+
+    Returns:
+        A copy of the environment, with the changes for the package.
+
+    Raises:
+        FirmwareBuildError: If a settings file of the package is
+            missing.
+    """
+    package_settings = PACKAGE_SDKCONFIG_DEFAULTS.get(package)
+    if package_settings is None:
+        return dict(environment)
+    settings_paths = [
+        paths.firmware / SHARED_SDKCONFIG_DEFAULTS,
+        paths.firmware / package_settings,
+    ]
+    for settings_path in settings_paths:
+        if not settings_path.is_file():
+            raise FirmwareBuildError(
+                f"{str(settings_path)!r} is missing. The package "
+                f"{package!r} needs it."
+            )
+    # esp-idf-sys reads a list of files separated by ";". A relative
+    # path is relative to the parent of the target folder, thus the
+    # paths are absolute.
+    settings_list = ";".join(str(path) for path in settings_paths)
+    target_folder = paths.firmware_output / f"target-{package}"
+    return {
+        **environment,
+        SDKCONFIG_DEFAULTS_VARIABLE: settings_list,
+        TARGET_FOLDER_VARIABLE: str(target_folder),
+    }
+
+
 def build_firmware_image(
     paths: ProjectPaths,
     package: str,
@@ -196,7 +259,7 @@ def build_firmware_image(
             f"{FIRMWARE_PACKAGES!r}."
         )
     build_environment = {
-        **environment,
+        **package_environment(paths, package, environment),
         SSID_VARIABLE: credentials.ssid,
         PASSWORD_VARIABLE: credentials.password,
     }
@@ -210,7 +273,7 @@ def build_firmware_image(
         raise FirmwareBuildError(
             f"cargo stopped with the exit code {exit_code}."
         )
-    target_folder = Path(environment["CARGO_TARGET_DIR"])
+    target_folder = Path(build_environment[TARGET_FOLDER_VARIABLE])
     elf_path = target_folder / ELF_FOLDER_IN_TARGET / package
     image_path = paths.firmware_output / f"{package}.bin"
     _convert_elf_to_image(elf_path, image_path)
