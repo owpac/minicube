@@ -1,0 +1,19 @@
+# ESP-IDF settings of the bench firmware only. The build reads this
+# file after firmware/sdkconfig.defaults (see PACKAGE_SDKCONFIG_DEFAULTS
+# in tools/src/minicube_tools/firmware_build.py).
+
+# Look for a PSRAM at startup. If the device has no PSRAM, the
+# firmware starts without it. With a PSRAM, malloc puts the large
+# blocks (more than 16 KB) in the PSRAM.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_IGNORE_NOTFOUND=y
+CONFIG_SPIRAM_USE_MALLOC=y
+
+# The chip is revision v3.1. With the minimum revision v3.0, ESP-IDF
+# does not use the PSRAM cache workaround of the old revisions. The
+# Rust code does not have this workaround.
+CONFIG_ESP32_REV_MIN_3=y
+
+# The official firmware (Arduino) runs at 240 MHz. The default of
+# ESP-IDF is 160 MHz.
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y

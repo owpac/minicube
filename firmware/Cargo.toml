@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["device", "minicube", "rescue"]
+members = ["bench", "device", "minicube", "rescue"]
 
 [workspace.package]
 # Keep CONFIG_APP_PROJECT_VER of sdkconfig.defaults equal to this value.
@@ -18,6 +18,27 @@ minicube-device = { path = "device" }
 
 [profile.release]
 opt-level = "s"
+
+# The bench firmware measures the speed of the decoders. Thus the bench
+# and its decoder crates use the speed optimization. Only the bench
+# uses these crates: the other firmwares do not change.
+[profile.release.package.minicube-bench]
+opt-level = 3
+
+[profile.release.package.gif]
+opt-level = 3
+
+[profile.release.package.weezl]
+opt-level = 3
+
+[profile.release.package.png]
+opt-level = 3
+
+[profile.release.package.fdeflate]
+opt-level = 3
+
+[profile.release.package.crc32fast]
+opt-level = 3
 
 [profile.dev]
 # The debug build is too large for an OTA partition without this.
