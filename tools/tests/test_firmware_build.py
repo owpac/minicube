@@ -107,13 +107,13 @@ def _write_settings(paths: ProjectPaths, *relative_paths: str) -> None:
         settings_path.write_text("CONFIG_DEMO=y\n", encoding="utf-8")
 
 
-def test_package_environment_keeps_the_environment_of_minicube(
+def test_package_environment_keeps_the_environment_of_rescue(
     tmp_path: Path,
 ) -> None:
     paths = ProjectPaths(root=tmp_path)
     environment = {"CARGO_TARGET_DIR": "/demo/target", "PATH": "/demo/bin"}
 
-    result = package_environment(paths, "minicube", environment)
+    result = package_environment(paths, "minicube-rescue", environment)
 
     assert result == {
         "CARGO_TARGET_DIR": "/demo/target",
@@ -137,6 +137,25 @@ def test_package_environment_adds_the_settings_of_the_bench(
         "ESP_IDF_SDKCONFIG_DEFAULTS": (
             f"{tmp_path / 'firmware/sdkconfig.defaults'};"
             f"{tmp_path / 'firmware/bench/sdkconfig.defaults'}"
+        ),
+        "PATH": "/demo/bin",
+    }
+
+
+def test_package_environment_adds_the_settings_of_minicube(
+    tmp_path: Path,
+) -> None:
+    paths = ProjectPaths(root=tmp_path)
+    _write_settings(paths, "sdkconfig.defaults", "minicube/sdkconfig.defaults")
+    environment = {"CARGO_TARGET_DIR": "/demo/target", "PATH": "/demo/bin"}
+
+    result = package_environment(paths, "minicube", environment)
+
+    assert result == {
+        "CARGO_TARGET_DIR": str(tmp_path / "work/firmware/target-minicube"),
+        "ESP_IDF_SDKCONFIG_DEFAULTS": (
+            f"{tmp_path / 'firmware/sdkconfig.defaults'};"
+            f"{tmp_path / 'firmware/minicube/sdkconfig.defaults'}"
         ),
         "PATH": "/demo/bin",
     }

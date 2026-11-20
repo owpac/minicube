@@ -45,6 +45,7 @@ SHARED_SDKCONFIG_DEFAULTS = Path("sdkconfig.defaults")
 # ESP-IDF builds one time for each set of settings. Thus each of these
 # packages has its own target folder.
 PACKAGE_SDKCONFIG_DEFAULTS = {
+    "minicube": Path("minicube/sdkconfig.defaults"),
     "minicube-bench": Path("bench/sdkconfig.defaults"),
 }
 ELF_FOLDER_IN_TARGET = Path("xtensa-esp32-espidf/release")
