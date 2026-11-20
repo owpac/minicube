@@ -24,7 +24,7 @@ The thresholds and the decision rule were written before the measures:
 - If B1, B2 and B3 pass, the recommendation is B. Path B also shows the still images of path A.
 - If one of B1, B2 or B3 does not pass, the recommendation is A.
 
-B1 is an estimate near the threshold, but the result does not depend on it: B2 and B3 fail clearly. A faster network also cannot change the result. From RAM, without the network, MJPEG plays at 10.0 frames/s only (B2), and a 2 MB GIF cannot stay in RAM (B3).
+B1 is an estimate near the threshold, but the result does not depend on it: B2 and B3 do not pass, with a large difference. A faster network also cannot change the result. From RAM, without the network, MJPEG plays at 10.0 frames/s only (B2), and a 2 MB GIF cannot stay in RAM (B3).
 
 Small animations with flat colors are possible: a 240 x 240 GIF of this type plays at 18.0 frames/s from RAM and at 13.5 frames/s from the stream. Thus a later version of path A can add short flat animations. The decision rule does not use this result.
 
@@ -151,7 +151,7 @@ Thus the "decode only" values of 2 formats do not measure the same work. "Decode
 
 These estimates are not measured. They use the measured decoders: the ROM JPEG decoder, gif 0.13 and miniz_oxide. A faster JPEG decoder (compiled, not in ROM) is not measured.
 
-- MJPEG: the ROM decoder alone gives 19.7 frames/s (50.7 ms). With the SPI floor of the display (23.0 ms), one frame after the other takes 73.7 ms: 13.6 frames/s, less than B2 (15 frames/s), also with a perfect display path. Thus B2 needs a firmware where the display and the network work during the decode (DMA and the second core). Such a firmware is much more complex.
+- MJPEG: the ROM decoder alone gives 19.7 frames/s (50.7 ms). With the SPI floor of the display (23.0 ms), one frame after the other takes 73.7 ms (13.6 frames/s). This is less than B2 (15 frames/s), also with a perfect display path. Thus B2 needs a firmware where the display and the network work during the decode (DMA and the second core). Such a firmware is much more complex.
 - Photo GIF: a 240 x 240 photo frame has approximately 48 KiB. At 10 frames/s, the download needs 478 KiB/s, and the measured speed is 405 KiB/s. Also, without PSRAM, the device must download the file again for each loop.
 - A larger TCP window can decrease the network time, but it needs more internal RAM. The device has only 149 KiB free.
 - The next SPI clock after 40 MHz is 80 MHz. This is more than the write clock of the ST7789 datasheet (62.5 MHz). This is not tested.
