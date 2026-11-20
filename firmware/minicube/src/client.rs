@@ -109,6 +109,10 @@ pub struct Client {
     pub api_key: Option<String>,
     pub friendly_id: Option<String>,
     pub registered: Option<bool>,
+    /// True after a 404 of `/api/display`: the next cycle sends
+    /// `/api/setup` first. While Auto-Join is open, larapaper gives a
+    /// key again for a known device.
+    needs_setup: bool,
     pub health: Health,
     /// Image on the display.
     pub current: Option<ImageRef>,
@@ -143,6 +147,7 @@ impl Client {
             api_key,
             friendly_id,
             registered: None,
+            needs_setup: false,
             health: Health::default(),
             current: None,
             pending: None,
@@ -187,6 +192,7 @@ impl Client {
         self.api_key = None;
         self.friendly_id = None;
         self.registered = None;
+        self.needs_setup = false;
         self.current = None;
         self.pending = None;
     }
@@ -250,13 +256,18 @@ impl Client {
         context: &Context,
     ) -> Result<(DisplayOutcome, Option<(String, String)>)> {
         let mut new_credentials = None;
-        if self.api_key.is_none() {
+        if self.api_key.is_none() || self.needs_setup {
             match self.setup(context)? {
-                Some(credentials) => new_credentials = Some(credentials),
-                None => {
+                Some(credentials) => {
+                    new_credentials = Some(credentials);
+                    self.needs_setup = false;
+                }
+                None if self.api_key.is_none() => {
                     self.registered = Some(false);
                     return Ok((DisplayOutcome::NotRegistered, None));
                 }
+                // The old key stays: /api/display tells if it is correct.
+                None => {}
             }
         }
         let api_key = self.api_key.clone().unwrap_or_default();
@@ -282,9 +293,10 @@ impl Client {
         let connection = self.connect()?;
         let (status, body) = request(connection, Method::Get, &url, &headers, None)?;
         if status == 404 {
-            // larapaper does not know the API key. The key stays: only
-            // Auto-Join gives a key again.
+            // larapaper does not know the API key. The key stays, and the
+            // next cycle sends /api/setup first.
             self.registered = Some(false);
+            self.needs_setup = true;
             return Ok((DisplayOutcome::NotRegistered, new_credentials));
         }
         ensure!(status == 200, "GET /api/display: status {status}");
@@ -295,6 +307,7 @@ impl Client {
             response.status
         );
         self.registered = Some(true);
+        self.needs_setup = false;
         self.successes = self.successes.wrapping_add(1);
         self.note_ignored(&response);
         self.refresh_seconds = response.refresh_seconds();
@@ -397,16 +410,18 @@ impl Client {
         image: &ImageRef,
         largest_block: &mut usize,
     ) -> Result<(), ImageError> {
-        // The connection of /api/display can be closed by the server:
-        // then one more attempt with a new connection.
+        // The server can close the connection of /api/display: then one
+        // more attempt with a new connection.
+        let is_reused = self.connection.is_some();
         let length = match self.open_image(image) {
             Ok(length) => length,
-            Err(error) if self.connection.is_some() => {
+            Err(OpenError::Transport(error)) if is_reused => {
                 warn!("Image: {error:#}, new connection");
                 self.close();
-                self.open_image(image).map_err(ImageError::Network)?
+                self.open_image(image)
+                    .map_err(OpenError::into_image_error)?
             }
-            Err(error) => return Err(ImageError::Network(error)),
+            Err(error) => return Err(error.into_image_error()),
         };
         if let Some(length) = length
             && length > MAX_IMAGE_BYTES
@@ -428,6 +443,7 @@ impl Client {
         let mut stream = Stream {
             connection,
             bytes: 0,
+            is_cut: false,
         };
         let mut signature = [0u8; 8];
         stream
@@ -437,6 +453,7 @@ impl Client {
             return Err(ImageError::Format(anyhow!("the file is not a PNG file")));
         }
         let mut size_error = None;
+        let mut draw_error = None;
         let strip = &mut self.strip;
         let mut strip_rows: u16 = 0;
         let result = decoder.decode(
@@ -459,7 +476,12 @@ impl Client {
                 strip_rows += 1;
                 if strip_rows == STRIP_ROWS || row_index + 1 == HEIGHT {
                     let top = row_index + 1 - strip_rows;
-                    screen.draw_rows(top, WIDTH, &strip[..usize::from(strip_rows) * stride])?;
+                    let pixels = &strip[..usize::from(strip_rows) * stride];
+                    if let Err(error) = screen.draw_rows(top, WIDTH, pixels) {
+                        let text = format!("display: {error:#}");
+                        draw_error = Some(text.clone());
+                        bail!(text);
+                    }
                     strip_rows = 0;
                     *largest_block = (*largest_block).min(Heap::internal().largest_block);
                 }
@@ -469,7 +491,19 @@ impl Client {
         if let Some(error) = size_error {
             return Err(ImageError::Format(anyhow!(error)));
         }
-        let header = result.map_err(ImageError::Network)?;
+        if let Some(error) = draw_error {
+            return Err(ImageError::Network(anyhow!(error)));
+        }
+        // A cut body is a network error. Another error of the decoder
+        // comes from the file: an interlaced PNG, a bad filter, a bad
+        // zlib stream.
+        let header = result.map_err(|error| {
+            if stream.is_cut {
+                ImageError::Network(error)
+            } else {
+                ImageError::Format(error)
+            }
+        })?;
         if let Some(length) = length
             && stream.bytes != length
         {
@@ -488,23 +522,33 @@ impl Client {
     }
 
     /// Sends the image request. Gives the `Content-Length`.
-    fn open_image(&mut self, image: &ImageRef) -> Result<Option<usize>> {
+    fn open_image(&mut self, image: &ImageRef) -> Result<Option<usize>, OpenError> {
         let timeout = self.image_timeout;
         let connection = match self.connection.as_mut() {
             Some(connection) => connection,
             None => {
-                ensure_tls_memory()?;
-                self.connection.insert(new_connection(timeout)?)
+                ensure_tls_memory().map_err(OpenError::Memory)?;
+                let connection = new_connection(timeout).map_err(OpenError::Transport)?;
+                self.connection.insert(connection)
             }
         };
+        feed_watchdog();
         connection
             .initiate_request(Method::Get, &image.url, &[])
-            .with_context(|| format!("GET {}", image.url))?;
+            .with_context(|| format!("GET {}", image.url))
+            .map_err(OpenError::Transport)?;
+        feed_watchdog();
         connection
             .initiate_response()
-            .with_context(|| format!("GET {}: no response", image.url))?;
+            .with_context(|| format!("GET {}: no response", image.url))
+            .map_err(OpenError::Transport)?;
         let status = connection.status();
-        ensure!(status == 200, "GET {}: status {status}", image.url);
+        if status != 200 {
+            return Err(OpenError::Status(format!(
+                "GET {}: status {status}",
+                image.url
+            )));
+        }
         Ok(connection
             .header("Content-Length")
             .and_then(|value| value.parse().ok()))
@@ -600,6 +644,7 @@ fn request(
     headers: &[(&str, &str)],
     body: Option<&[u8]>,
 ) -> Result<(u16, Vec<u8>)> {
+    feed_watchdog();
     connection
         .initiate_request(method, url, headers)
         .with_context(|| format!("{method:?} {url}"))?;
@@ -609,6 +654,7 @@ fn request(
             written += connection.write(&body[written..])?;
         }
     }
+    feed_watchdog();
     connection
         .initiate_response()
         .with_context(|| format!("{method:?} {url}: no response"))?;
@@ -635,14 +681,41 @@ fn request(
 struct Stream<'a> {
     connection: &'a mut EspHttpConnection,
     bytes: usize,
+    /// True after a read error, or after the end of the body: the
+    /// decoder reads only the bytes that it needs.
+    is_cut: bool,
 }
 
 impl Read for Stream<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         feed_watchdog();
-        let count = self.connection.read(buffer).map_err(io::Error::other)?;
-        self.bytes += count;
-        Ok(count)
+        match self.connection.read(buffer) {
+            Ok(count) => {
+                self.is_cut |= count == 0 && !buffer.is_empty();
+                self.bytes += count;
+                Ok(count)
+            }
+            Err(error) => {
+                self.is_cut = true;
+                Err(io::Error::other(error))
+            }
+        }
+    }
+}
+
+/// An error of the image request.
+enum OpenError {
+    Memory(anyhow::Error),
+    Transport(anyhow::Error),
+    Status(String),
+}
+
+impl OpenError {
+    fn into_image_error(self) -> ImageError {
+        match self {
+            Self::Memory(error) | Self::Transport(error) => ImageError::Network(error),
+            Self::Status(text) => ImageError::Network(anyhow!(text)),
+        }
     }
 }
 

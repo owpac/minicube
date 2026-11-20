@@ -18,9 +18,12 @@ pub const HEIGHT: u16 = 240;
 pub const MIN_REFRESH_SECONDS: u64 = 15;
 pub const MAX_REFRESH_SECONDS: u64 = 3600;
 pub const DEFAULT_REFRESH_SECONDS: u64 = 900;
-/// Default time limit of the image download, in seconds.
-pub const DEFAULT_IMAGE_TIMEOUT_SECONDS: u64 = 30;
-pub const MAX_IMAGE_TIMEOUT_SECONDS: u64 = 120;
+/// Default time limit of each network operation of the image
+/// download, in seconds.
+pub const DEFAULT_IMAGE_TIMEOUT_SECONDS: u64 = 20;
+/// The task watchdog of the device has a limit of 60 s, and one request
+/// has up to 2 operations without a reset of the watchdog.
+pub const MAX_IMAGE_TIMEOUT_SECONDS: u64 = 20;
 
 /// Response of `GET /api/setup`.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -170,7 +173,7 @@ mod tests {
             ))
         );
         assert_eq!(response.refresh_seconds(), 60);
-        assert_eq!(response.image_timeout_seconds(), 30);
+        assert_eq!(response.image_timeout_seconds(), MAX_IMAGE_TIMEOUT_SECONDS);
         assert!(!response.update_firmware);
         assert_eq!(response.special_function.as_deref(), Some("sleep"));
     }

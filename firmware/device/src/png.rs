@@ -485,7 +485,13 @@ impl Decoder {
                         remaining -= size;
                     }
                 }
-                b"IEND" => break,
+                b"IEND" => {
+                    // The CRC of IEND is the last 4 bytes of the file.
+                    // A reader with a length (HTTP) then has no byte
+                    // left.
+                    skip(&mut reader, 4, input)?;
+                    break;
+                }
                 _ => skip(&mut reader, length, input)?,
             }
             // The CRC of the chunk.

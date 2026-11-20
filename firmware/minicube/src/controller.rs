@@ -194,18 +194,7 @@ pub fn run() -> Result<()> {
     endpoints::register(&mut server, &shared, &sender)?;
     touch::start(pins.gpio32, shared.clone(), sender.clone());
 
-    let client = match Client::new(mac_text(), api_key, friendly_id, KEEP_DECODER) {
-        Ok(client) => client,
-        Err(cause) => {
-            warn!("Client: {cause:#}, the decoder buffers are allocated for each image");
-            Client::new(
-                mac_text(),
-                store.credentials().0,
-                store.credentials().1,
-                false,
-            )?
-        }
-    };
+    let client = Client::new(mac_text(), api_key, friendly_id, KEEP_DECODER)?;
     state::lock(&shared).settings = Some(settings.clone());
 
     let now = Instant::now();
@@ -234,7 +223,11 @@ pub fn run() -> Result<()> {
         no_station_since: None,
         validation: Validation {
             at_start,
-            is_valid: at_start == State::Valid,
+            // Only "pending verify" goes back to the previous firmware
+            // after a restart. "undefined" comes from an installation
+            // without the rollback option, for example the rescue
+            // firmware.
+            is_valid: at_start != State::PendingVerify,
             is_automatic,
         },
         crashes_cleared: false,
@@ -513,31 +506,45 @@ impl Controller {
             return;
         };
         let now = Instant::now();
-        match self.client.show_image(screen, image) {
-            Ok(()) => {
-                self.client.health.success();
-                self.last_error = None;
-            }
-            Err(ImageError::Format(cause)) => {
-                let text = format!("{cause:#}");
-                self.server_message = vec![
-                    "The server image is".to_owned(),
-                    "not a PNG of".to_owned(),
-                    "240 x 240 pixels.".to_owned(),
-                ];
-                if self.client.current.is_none() {
-                    self.visible = None;
-                }
-                self.log_error(format!("image format: {text}"));
-                self.last_error = Some(format!("image format: {text}"));
-            }
-            Err(ImageError::Network(cause)) => {
+        let result = self.client.show_image(screen, image);
+        let Err(error) = result else {
+            self.client.health.success();
+            self.last_error = None;
+            return;
+        };
+        let text = error.to_string();
+        self.server_message = match error {
+            ImageError::Format(_) => vec![
+                "The server image is".to_owned(),
+                "not a PNG of".to_owned(),
+                "240 x 240 pixels.".to_owned(),
+            ],
+            ImageError::Network(_) => {
                 let delay = self.client.health.failure();
                 self.next_image = now + Duration::from_secs(delay);
-                let text = format!("image download: {cause:#}");
-                self.log_error(text.clone());
-                self.last_error = Some(text);
+                vec![
+                    "The image download".to_owned(),
+                    "did not complete.".to_owned(),
+                    format!("New attempt in {delay} s."),
+                ]
             }
+        };
+        // The display can show a part of the image: the message
+        // replaces it.
+        if self.client.current.is_none() && self.visible == Some(ScreenKind::Server) {
+            self.draw_server_message();
+        }
+        self.log_error(text.clone());
+        self.last_error = Some(text);
+    }
+
+    fn draw_server_message(&mut self) {
+        let lines = self.server_message.clone();
+        if let Some(screen) = &mut self.screen
+            && let Err(cause) = screen.show_lines("minicube", &lines)
+        {
+            error!("Display: {cause:#}");
+            self.display_error = Some(format!("{cause:#}"));
         }
     }
 
@@ -605,7 +612,12 @@ impl Controller {
                         self.client.current = None;
                         self.client.pending = Some(image.clone());
                         self.next_image = Instant::now();
-                        Ok(())
+                        // The previous screen must not stay during the
+                        // download.
+                        let lines = ["Loading the".to_owned(), "server image".to_owned()];
+                        self.screen
+                            .as_mut()
+                            .map_or(Ok(()), |screen| screen.show_lines("minicube", &lines))
                     }
                     _ => {
                         let lines = self.server_message.clone();
@@ -708,9 +720,6 @@ impl Controller {
         if let Some(access_point) = &self.setup_access_point {
             if access_point.opened.elapsed() >= SETUP_OPEN_TIME {
                 self.close_setup_access_point();
-                if self.no_station_since.is_some() {
-                    self.no_station_since = Some(now);
-                }
             }
         } else if self
             .no_station_since
@@ -740,11 +749,18 @@ impl Controller {
     }
 
     fn close_setup_access_point(&mut self) {
-        if self.setup_access_point.take().is_some()
-            && let Err(cause) = self.network.close_setup_access_point()
-        {
+        if self.setup_access_point.take().is_none() {
+            return;
+        }
+        if let Err(cause) = self.network.close_setup_access_point() {
             error!("Setup access point: {cause:#}");
         }
+        // The station tries again during 10 min before the next
+        // automatic opening.
+        if self.no_station_since.is_some() {
+            self.no_station_since = Some(Instant::now());
+        }
+        self.visible = None;
     }
 
     fn apply_settings(&mut self, mut next: Settings, changes: Changes) {

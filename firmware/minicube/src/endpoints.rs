@@ -41,7 +41,7 @@ button{margin-top:1.5em;padding:.6em 1.2em}</style></head>
 <input type="hidden" name="confirm" value="yes">
 <label>Wi-Fi network (SSID)<input name="wifi_ssid" maxlength="32" required></label>
 <label>Wi-Fi password<input name="wifi_password" type="password" maxlength="64"></label>
-<label>Server URL<input name="server_url" type="url" value="https://example.com"></label>
+<label>Server URL<input name="server_url" type="url" value="{server_url}"></label>
 <button type="submit">Save</button>
 </form></body></html>
 "#;
@@ -58,11 +58,20 @@ pub fn register(
         send_text(request, 200, &text)
     })?;
 
-    server.fn_handler("/setup", Method::Get, |request| {
+    let setup_state = shared.clone();
+    server.fn_handler("/setup", Method::Get, move |request| {
+        // The form keeps the current server: a change of the Wi-Fi
+        // network only does not change the server.
+        let server_url = state::lock(&setup_state)
+            .settings
+            .as_ref()
+            .map(|settings| settings.server_url.clone())
+            .unwrap_or_else(|| settings::DEFAULT_SERVER_URL.to_owned());
+        let page = SETUP_PAGE.replace("{server_url}", &escape_html(&server_url));
         let headers = [("Content-Type", "text/html; charset=utf-8")];
         request
             .into_response(200, None, &headers)?
-            .write_all(SETUP_PAGE.as_bytes())?;
+            .write_all(page.as_bytes())?;
         anyhow::Ok(())
     })?;
 
@@ -267,6 +276,14 @@ fn guarded(
         http::confirmed(request, &action)
     })?;
     Ok(())
+}
+
+/// Text for an HTML attribute value.
+fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// Reads the body of a form, up to `MAX_FORM_BYTES`.
