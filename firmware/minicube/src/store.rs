@@ -33,6 +33,7 @@ mod key {
 }
 
 pub struct Store {
+    partition: Option<EspDefaultNvsPartition>,
     nvs: Option<EspNvs<NvsDefault>>,
     /// Last error of the NVS, for the report.
     pub error: Option<String>,
@@ -42,21 +43,29 @@ impl Store {
     pub fn open() -> Self {
         // `take_with(false)`: if the partition is full, it stays as it
         // is. `take()` erases it.
-        let result = EspDefaultNvsPartition::take_with(false)
-            .and_then(|partition| EspNvs::new(partition, NAMESPACE, true));
+        let result = EspDefaultNvsPartition::take_with(false).and_then(|partition| {
+            EspNvs::new(partition.clone(), NAMESPACE, true).map(|nvs| (partition, nvs))
+        });
         match result {
-            Ok(nvs) => Self {
+            Ok((partition, nvs)) => Self {
+                partition: Some(partition),
                 nvs: Some(nvs),
                 error: None,
             },
             Err(cause) => {
                 error!("NVS: {cause}");
                 Self {
+                    partition: None,
                     nvs: None,
                     error: Some(format!("the NVS does not open: {cause}")),
                 }
             }
         }
+    }
+
+    /// The NVS partition, for a second handle (the trace).
+    pub fn partition(&self) -> Option<EspDefaultNvsPartition> {
+        self.partition.clone()
     }
 
     pub fn is_open(&self) -> bool {

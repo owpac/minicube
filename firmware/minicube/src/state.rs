@@ -110,6 +110,8 @@ pub struct Status {
     pub stacks: Vec<(&'static str, u32)>,
     pub uptime_seconds: u64,
     pub settings_result: Option<String>,
+    /// Trace of the previous start.
+    pub previous_start: String,
 }
 
 pub type Shared = Arc<Mutex<Status>>;
@@ -161,6 +163,7 @@ impl Status {
             self.crashes, self.reset
         );
         let _ = writeln!(text, "Uptime: {} s", self.uptime_seconds);
+        let _ = writeln!(text, "Previous start: {}", self.previous_start);
         if let Some(settings) = &self.settings {
             let schedule = settings.schedule;
             let _ = writeln!(text, "Wi-Fi network: {}", settings.wifi_ssid);

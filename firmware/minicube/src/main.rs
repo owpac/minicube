@@ -26,6 +26,7 @@ mod screen;
 mod state;
 mod store;
 mod touch;
+mod trace;
 
 use esp_idf_svc::log::EspLogger;
 use log::{error, info};
@@ -56,6 +57,7 @@ fn main() {
     };
     if let Err(error) = result {
         error!("Fatal error: {error:#}");
+        trace::fault(&format!("fatal error: {error:#}"));
     }
     // A restart that an endpoint asks for does not count as a crash. A
     // fatal error counts.

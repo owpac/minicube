@@ -25,6 +25,7 @@ use crate::client::{self, Client, Context, DisplayOutcome, ImageError, ImageRef}
 use crate::clock::{self, Clock};
 use crate::screen::{ClockView, Screen};
 use crate::state::{self, ClientCommand, Command, ScreenKind, Shared, Status};
+use crate::trace::{self, Stage};
 use crate::{APP, boot, endpoints, touch};
 
 /// Interval of the main loop.
@@ -33,6 +34,8 @@ const TICK: Duration = Duration::from_millis(100);
 const PUBLISH_INTERVAL: Duration = Duration::from_secs(1);
 /// Time for the HTTP server to send its last response.
 const RESTART_DELAY: Duration = Duration::from_secs(1);
+/// The trace records the step "running" after this time.
+const RUNNING_TIME: Duration = Duration::from_secs(60);
 /// The crash counter goes back to 0 after this time of normal work.
 const STABLE_TIME: Duration = Duration::from_secs(10 * 60);
 /// Smallest time before the automatic validation.
@@ -109,6 +112,7 @@ struct Controller {
     no_station_since: Option<Instant>,
     validation: Validation,
     crashes_cleared: bool,
+    is_running_traced: bool,
     low_memory_cycles: u32,
     /// Minute of the last update of the clock and of the backlight.
     /// `None` forces an update.
@@ -130,6 +134,10 @@ pub fn run() -> Result<()> {
     unsafe { sys::esp_task_wdt_add(std::ptr::null_mut()) };
 
     let mut store = crate::store::Store::open();
+    let previous = store.partition().map(trace::start).unwrap_or_default();
+    info!("Previous start: {}", previous.text());
+    state::lock(&shared).previous_start = previous.text();
+    trace::stage(Stage::Settings);
     let settings = store.load_settings(Credentials::of_build().as_ref());
     let (api_key, friendly_id) = store.credentials();
     let at_start = ota::running_state().unwrap_or(State::Unknown);
@@ -141,6 +149,7 @@ pub fn run() -> Result<()> {
     );
 
     clock::set_time_zone(&settings.time_zone);
+    trace::stage(Stage::Backlight);
     let mut backlight_error = None;
     let backlight = match Backlight::new(
         peripherals.ledc.timer0,
@@ -155,6 +164,7 @@ pub fn run() -> Result<()> {
             None
         }
     };
+    trace::stage(Stage::Display);
     let mut display_error = None;
     let mut screen = match Screen::new(
         peripherals.spi3,
@@ -190,6 +200,7 @@ pub fn run() -> Result<()> {
     // some minutes without a connection. The first attempt takes 30 s
     // at most, less than the limit of the watchdog.
     client::feed_watchdog();
+    trace::stage(Stage::Network);
     let network = Network::start_with(
         peripherals.modem,
         EspSystemEventLoop::take()?,
@@ -197,10 +208,14 @@ pub fn run() -> Result<()> {
         false,
     )?;
     client::feed_watchdog();
+    trace::stage(Stage::Clock);
     let clock = Clock::start(&settings.ntp_server, &settings.time_zone);
+    trace::stage(Stage::HttpServer);
     let mut server = http::server()?;
     endpoints::register(&mut server, &shared, &sender)?;
+    trace::stage(Stage::Touch);
     touch::start(pins.gpio32, shared.clone(), sender.clone());
+    trace::stage(Stage::Client);
 
     let client = Client::new(mac_text(), api_key, friendly_id, KEEP_DECODER)?;
     state::lock(&shared).settings = Some(settings.clone());
@@ -239,6 +254,7 @@ pub fn run() -> Result<()> {
             is_automatic,
         },
         crashes_cleared: false,
+        is_running_traced: false,
         low_memory_cycles: 0,
         last_minute: None,
         last_publish: now,
@@ -255,6 +271,7 @@ pub fn run() -> Result<()> {
             "device.".to_owned(),
         ];
     }
+    trace::stage(Stage::Loop);
     controller.run_loop(&receiver);
     // The server and the Wi-Fi driver stop when this function returns.
     // Thus the delay is here.
@@ -840,6 +857,10 @@ impl Controller {
     }
 
     fn tick_maintenance(&mut self) {
+        if !self.is_running_traced && self.uptime() >= RUNNING_TIME {
+            trace::stage(Stage::Running);
+            self.is_running_traced = true;
+        }
         if !self.crashes_cleared && self.uptime() >= STABLE_TIME {
             boot::clear_crashes();
             self.crashes_cleared = true;
