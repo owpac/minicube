@@ -1,6 +1,6 @@
 # minicube firmware
 
-The minicube firmware (`firmware/minicube/`, version 0.2.0) is the permanent firmware of the Cube-Max. It is a TRMNL client of a larapaper server (path A, see [larapaper.md](larapaper.md) and [performance.md](performance.md)). It also has internal screens: the clock now, and the Monitor screen (AIDA64) in a later task.
+The minicube firmware (`firmware/minicube/`, version 0.2.1) is the permanent firmware of the Cube-Max. It is a TRMNL client of a larapaper server (path A, see [larapaper.md](larapaper.md) and [performance.md](performance.md)). It also has internal screens: the clock now, and the Monitor screen (AIDA64) in a later task.
 
 This file gives the behavior, the settings, the endpoints, the validation, the safe mode, and the results of the tests on the device (2026-11-20).
 
@@ -149,7 +149,8 @@ Each `POST` endpoint needs `confirm=yes`. The endpoints have no token yet. A lat
 | `POST /screen?name=server\|clock\|status` | Shows a screen |
 | `POST /refresh` | Sends `/api/display` now |
 | `POST /setup-ap?open=0\|1` | Opens or closes the setup access point |
-| `POST /panic` | Stops the firmware with a panic, for the test of the safe mode. A later version removes it. |
+
+Version 0.2.0 also had `POST /panic`: it stopped the firmware with a panic, for the test of the safe mode. Version 0.2.1 does not have it.
 
 This firmware has no `/flash` and no `/partitions.bin`: the flash contains the Wi-Fi password and the API key.
 
@@ -157,7 +158,7 @@ This firmware has no `/flash` and no `/partitions.bin`: the flash contains the W
 
 After an installation, the application is "pending verify". In this state, each restart and each power cut starts the previous firmware.
 
-- **First installation** (from the official firmware): the client starts paused. Do the tests, start the client with `POST /client?confirm=yes&run=1`, and let the device run for 1 day or more. Then send `POST /validate?confirm=yes`. After the validation, the bootloader does not go back to the official firmware any more.
+- **First installation** (from the official firmware): the client starts paused. Do the tests, start the client with `POST /client?confirm=yes&run=1`, and let the device run for 2 hours or more. Read `GET /` at regular intervals: the free heap and the heap minimums must stay stable. Then send `POST /validate?confirm=yes`. After the validation, the bootloader does not go back to the official firmware any more.
 - **Next versions** (with `/ota` of minicube): the new version validates itself after 2 min, a station connection, a correct `/api/display`, an image on the display and no error. If it does not validate itself, a restart starts the previous minicube.
 
 The first update with `/ota` of minicube writes the partition of the official firmware (app0). To install the official firmware again, send `work/vendor/FW_Cube-Max_V3.3.45EN.bin` to `/ota`.
@@ -190,6 +191,7 @@ The next start of minicube shows the trace in `GET /`, line "Previous start". An
 ## Memory and watchdog
 
 - The client checks the free RAM before each TLS connection (40 KiB, a block of 18 KiB) and before the decoder. A failed Rust allocation stops the firmware, thus the check comes first.
+- The client uses the TLS connection of the API for the image only if the image is on the same server: the connection keeps the API key in its headers.
 - After the validation, if the largest free block stays less than 18 KiB during 3 cycles, the device restarts. This restart does not count as a crash.
 - The main loop uses the task watchdog. Each network operation has a limit of 15 s (API) or 20 s (image), and the client resets the watchdog between the operations.
 
@@ -219,7 +221,7 @@ Installation 3 and 4 of 2026-11-20, with a larapaper server (HTTPS), and the 2 t
 | 1 | The upload gave an empty body: the official firmware did not install the image. The trace of installation 2 ("no trace") confirmed it. |
 | 2 | Correct start. A change of the Wi-Fi network with a wrong password left the device without Wi-Fi: ESP-IDF refuses `esp_wifi_set_config` while the station tries to connect (`ESP_ERR_WIFI_STATE`). Correction: the driver stops before a new station configuration. |
 | 3 | Correct start, cycle, Wi-Fi change and return. A double click gave a click: the raw value of the pad falls to approximately 3, and a moving average saw the end of a touch 350 ms late. Correction: 2 raw values in a row, each 25 ms. |
-| 4 | Correct start, double click, clock, night schedule, setup access point. Start of the test of 1 day. |
+| 4 | Correct start, double click, clock, night schedule, setup access point. Start of the test of 2 hours. |
 
 ## Limits
 
