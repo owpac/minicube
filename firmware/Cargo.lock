@@ -987,7 +987,6 @@ dependencies = [
  "gif",
  "log",
  "minicube-device",
- "miniz_oxide",
  "mipidsi",
 ]
 
@@ -996,8 +995,10 @@ name = "minicube-device"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "embedded-graphics-core",
  "esp-idf-svc",
  "log",
+ "miniz_oxide",
 ]
 
 [[package]]

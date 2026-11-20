@@ -8,10 +8,14 @@
 //! decoder reads the file as a stream. Thus the file also does not need
 //! to be in RAM.
 //!
+//! A `Decoder` keeps its buffers. The caller can keep it between 2
+//! images, or drop it after each image.
+//!
 //! Limits: no interlace. The decoder does not examine the CRC of the
 //! chunks. miniz_oxide examines the Adler-32 of the zlib stream.
 
 use std::io::Read;
+use std::mem::size_of;
 
 use anyhow::{Context, Result, bail, ensure};
 use embedded_graphics_core::pixelcolor::{Rgb565, RgbColor};
@@ -22,22 +26,35 @@ use miniz_oxide::inflate::core::inflate_flags::{
 use miniz_oxide::inflate::core::{DecompressorOxide, decompress};
 
 use crate::memory;
-use crate::panel::rgb565;
 
-const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+pub const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 /// The deflate window of PNG is 32 KiB. A wrapping output buffer of
 /// this size is sufficient for inflate.
 const WINDOW_SIZE: usize = 32 * 1024;
 const INPUT_SIZE: usize = 4096;
-const MAX_PALETTE_SIZE: usize = 256 * 3;
-/// Approximate memory of one decode: window, inflate state, input
-/// buffer and 2 rows.
-pub const MEMORY: usize = WINDOW_SIZE + 12 * 1024 + INPUT_SIZE + 2 * 1024;
-/// Largest block of one decode: the window.
+const MAX_PALETTE_COLORS: usize = 256;
+/// Largest size of one pixel: RGBA with 16 bits for each sample.
+const MAX_PIXEL_BYTES: usize = 8;
+/// Largest block of one decoder: the window.
 pub const LARGEST_BLOCK: usize = WINDOW_SIZE;
 
+/// Approximate memory of a decoder for images of up to `max_width`
+/// pixels: window, inflate state, input buffer, 2 rows and the palette.
+pub const fn memory(max_width: u16) -> usize {
+    WINDOW_SIZE
+        + size_of::<DecompressorOxide>()
+        + INPUT_SIZE
+        + 2 * (max_width as usize * MAX_PIXEL_BYTES + 1)
+        + MAX_PALETTE_COLORS * size_of::<Rgb565>()
+}
+
+/// RGB565 color of an RGB888 color.
+pub fn rgb565(red: u8, green: u8, blue: u8) -> Rgb565 {
+    Rgb565::new(red >> 3, green >> 2, blue >> 3)
+}
+
 /// Fields of the `IHDR` chunk.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Header {
     pub width: u16,
     pub height: u16,
@@ -78,16 +95,16 @@ impl Header {
 }
 
 /// Header and colors of an image. `to_rgb565` converts a row.
-pub struct Image {
+pub struct Image<'a> {
     pub header: Header,
     /// Colors of the palette, or the gray levels of a grayscale image
     /// with less than 8 bits.
-    colors: Vec<Rgb565>,
+    colors: &'a [Rgb565],
 }
 
-impl Image {
+impl Image<'_> {
     /// Converts an unfiltered row to RGB565. The alpha channel stays
-    /// out: the test images have no transparency.
+    /// out: the screens of the server have no transparency.
     pub fn to_rgb565(&self, row: &[u8], pixels: &mut [Rgb565]) {
         let width = usize::from(self.header.width).min(pixels.len());
         let pixels = &mut pixels[..width];
@@ -144,25 +161,29 @@ impl Image {
 }
 
 /// Rows of the image: the filter of each row uses the previous row.
-struct Rows {
-    current: Vec<u8>,
-    previous: Vec<u8>,
+struct Rows<'a> {
+    /// Filter type byte, then the row.
+    current: &'a mut [u8],
+    previous: &'a mut [u8],
     filled: usize,
     index: u16,
     /// Distance in bytes to the same sample of the pixel on the left.
     step: usize,
 }
 
-impl Rows {
-    fn new(header: &Header) -> Result<Self> {
+impl<'a> Rows<'a> {
+    fn new(header: &Header, current: &'a mut [u8], previous: &'a mut [u8]) -> Self {
         let row_size = header.row_size();
-        Ok(Self {
-            current: memory::buffer(row_size + 1, 0u8)?,
-            previous: memory::buffer(row_size, 0u8)?,
+        let previous = &mut previous[..row_size];
+        // The first row has no previous row: the filters use zeros.
+        previous.fill(0);
+        Self {
+            current: &mut current[..row_size + 1],
+            previous,
             filled: 0,
             index: 0,
             step: header.bits_per_pixel().div_ceil(8),
-        })
+        }
     }
 
     /// Adds inflated bytes. Gives each complete row to `on_row`.
@@ -179,7 +200,7 @@ impl Rows {
             bytes = &bytes[count..];
             if self.filled == self.current.len() {
                 let (filter, row) = self.current.split_at_mut(1);
-                unfilter(filter[0], row, &self.previous, self.step)?;
+                unfilter(filter[0], row, self.previous, self.step)?;
                 on_row(image, self.index, row)?;
                 self.previous.copy_from_slice(row);
                 self.index += 1;
@@ -241,23 +262,14 @@ fn paeth(left: u8, above: u8, upper_left: u8) -> u8 {
 }
 
 /// State of inflate: the wrapping window keeps the last 32 KiB.
-struct Inflater {
-    state: Box<DecompressorOxide>,
-    window: Vec<u8>,
+struct Inflater<'a> {
+    state: &'a mut DecompressorOxide,
+    window: &'a mut [u8],
     position: usize,
     is_done: bool,
 }
 
-impl Inflater {
-    fn new() -> Result<Self> {
-        Ok(Self {
-            state: Box::default(),
-            window: memory::buffer(WINDOW_SIZE, 0u8)?,
-            position: 0,
-            is_done: false,
-        })
-    }
-
+impl Inflater<'_> {
     /// Inflates compressed bytes, and gives the output to `rows`.
     fn feed(
         &mut self,
@@ -270,9 +282,9 @@ impl Inflater {
         while !self.is_done {
             let flags = TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_HAS_MORE_INPUT;
             let (status, consumed, written) = decompress(
-                &mut self.state,
+                self.state,
                 &input[consumed_total..],
-                &mut self.window,
+                self.window,
                 self.position,
                 flags,
             );
@@ -328,15 +340,15 @@ fn read_header(bytes: &[u8; 13]) -> Result<Header> {
     })
 }
 
-/// Gray levels of a grayscale image with less than 8 bits.
-fn gray_levels(bit_depth: u8) -> Vec<Rgb565> {
+/// Writes the gray levels of a grayscale image with less than 8 bits.
+/// Gives the number of levels.
+fn gray_levels(bit_depth: u8, colors: &mut [Rgb565]) -> usize {
     let maximum = (1u16 << bit_depth) - 1;
-    (0..=maximum)
-        .map(|level| {
-            let gray = (level * 255 / maximum) as u8;
-            rgb565(gray, gray, gray)
-        })
-        .collect()
+    for (level, color) in (0..=maximum).zip(colors.iter_mut()) {
+        let gray = (level * 255 / maximum) as u8;
+        *color = rgb565(gray, gray, gray);
+    }
+    usize::from(maximum) + 1
 }
 
 fn skip(reader: &mut impl Read, mut count: usize, buffer: &mut [u8]) -> Result<()> {
@@ -348,82 +360,143 @@ fn skip(reader: &mut impl Read, mut count: usize, buffer: &mut [u8]) -> Result<(
     Ok(())
 }
 
-/// Decodes a PNG file from `reader`. `on_row` gets the image, the row
-/// number and each unfiltered row, from top to bottom.
-pub fn decode(
-    mut reader: impl Read,
-    mut on_row: impl FnMut(&Image, u16, &[u8]) -> Result<()>,
-) -> Result<Header> {
-    let mut signature = [0u8; 8];
-    reader.read_exact(&mut signature)?;
-    ensure!(signature == SIGNATURE, "the file is not a PNG file");
-    let mut input = memory::buffer(INPUT_SIZE, 0u8)?;
-    let mut image: Option<Image> = None;
-    let mut rows: Option<Rows> = None;
-    let mut inflater: Option<Inflater> = None;
+/// A PNG decoder and its buffers.
+pub struct Decoder {
+    max_width: u16,
+    state: Box<DecompressorOxide>,
+    window: Vec<u8>,
+    input: Vec<u8>,
+    current: Vec<u8>,
+    previous: Vec<u8>,
+    colors: Vec<Rgb565>,
+}
 
-    loop {
+impl Decoder {
+    /// Allocates the buffers for images of up to `max_width` pixels.
+    /// Gives an error, not an abort, if the RAM is not sufficient.
+    pub fn new(max_width: u16) -> Result<Self> {
+        let state_size = size_of::<DecompressorOxide>();
+        // `Box::new_zeroed` aborts if the allocation fails.
+        memory::ensure_free_with(state_size, state_size, 0)?;
+        // SAFETY: all the fields of `DecompressorOxide` are integers
+        // and arrays of integers, and its first state `Start` has the
+        // value 0. Its `Default` sets all the fields to 0. Thus a block
+        // of zeros is a correct value. The block does not go through
+        // the stack.
+        let state = unsafe { Box::<DecompressorOxide>::new_zeroed().assume_init() };
+        let row_capacity = usize::from(max_width) * MAX_PIXEL_BYTES;
+        Ok(Self {
+            max_width,
+            state,
+            window: memory::buffer(WINDOW_SIZE, 0u8)?,
+            input: memory::buffer(INPUT_SIZE, 0u8)?,
+            current: memory::buffer(row_capacity + 1, 0u8)?,
+            previous: memory::buffer(row_capacity, 0u8)?,
+            colors: memory::buffer(MAX_PALETTE_COLORS, Rgb565::BLACK)?,
+        })
+    }
+
+    /// Decodes a PNG file from `reader`. `on_row` gets the image, the
+    /// row number and each unfiltered row, from top to bottom.
+    ///
+    /// `on_header` gets the header before the first pixel. It can stop
+    /// the decode with an error, for example if the size is not
+    /// correct.
+    pub fn decode(
+        &mut self,
+        mut reader: impl Read,
+        on_header: impl FnOnce(&Header) -> Result<()>,
+        mut on_row: impl FnMut(&Image, u16, &[u8]) -> Result<()>,
+    ) -> Result<Header> {
+        let Self {
+            max_width,
+            state,
+            window,
+            input,
+            current,
+            previous,
+            colors,
+        } = self;
+        let mut signature = [0u8; 8];
+        reader.read_exact(&mut signature)?;
+        ensure!(signature == SIGNATURE, "the file is not a PNG file");
+
+        // The first chunk must be IHDR.
         let mut chunk = [0u8; 8];
         reader.read_exact(&mut chunk)?;
         let length = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as usize;
-        match &chunk[4..] {
-            b"IHDR" => {
-                ensure!(length == 13, "the IHDR chunk has {length} bytes");
-                let mut bytes = [0u8; 13];
-                reader.read_exact(&mut bytes)?;
-                let header = read_header(&bytes)?;
-                let colors = if header.color_type == 0 && header.bit_depth < 8 {
-                    gray_levels(header.bit_depth)
-                } else {
-                    Vec::new()
-                };
-                rows = Some(Rows::new(&header)?);
-                inflater = Some(Inflater::new()?);
-                image = Some(Image { header, colors });
-            }
-            b"PLTE" => {
-                let image = image.as_mut().context("PLTE before IHDR")?;
-                ensure!(
-                    length <= MAX_PALETTE_SIZE && length.is_multiple_of(3),
-                    "the PLTE chunk has {length} bytes"
-                );
-                let palette = &mut input[..length];
-                reader.read_exact(palette)?;
-                image.colors = palette
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .map(|[red, green, blue]| rgb565(*red, *green, *blue))
-                    .collect();
-            }
-            b"IDAT" => {
-                let (Some(image), Some(rows), Some(inflater)) =
-                    (image.as_ref(), rows.as_mut(), inflater.as_mut())
-                else {
-                    bail!("IDAT before IHDR");
-                };
-                let mut remaining = length;
-                while remaining > 0 {
-                    let size = remaining.min(INPUT_SIZE);
-                    reader.read_exact(&mut input[..size])?;
-                    inflater.feed(&input[..size], rows, image, &mut on_row)?;
-                    remaining -= size;
-                }
-            }
-            b"IEND" => break,
-            _ => skip(&mut reader, length, &mut input)?,
-        }
-        // The CRC of the chunk.
-        skip(&mut reader, 4, &mut input)?;
-    }
+        ensure!(
+            &chunk[4..] == b"IHDR" && length == 13,
+            "the file does not start with a correct IHDR chunk"
+        );
+        let mut bytes = [0u8; 13];
+        reader.read_exact(&mut bytes)?;
+        let header = read_header(&bytes)?;
+        skip(&mut reader, 4, input)?;
+        ensure!(
+            header.width <= *max_width,
+            "the image has {} pixels in each row, the limit is {max_width}",
+            header.width
+        );
+        on_header(&header)?;
 
-    let (Some(image), Some(rows)) = (image, rows) else {
-        bail!("the file has no IHDR chunk");
-    };
-    ensure!(
-        rows.index == image.header.height,
-        "the image stopped after {} rows",
-        rows.index
-    );
-    Ok(image.header)
+        let mut color_count = if header.color_type == 0 && header.bit_depth < 8 {
+            gray_levels(header.bit_depth, colors)
+        } else {
+            0
+        };
+        state.init();
+        let mut inflater = Inflater {
+            state,
+            window,
+            position: 0,
+            is_done: false,
+        };
+        let mut rows = Rows::new(&header, current, previous);
+
+        loop {
+            reader.read_exact(&mut chunk)?;
+            let length = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as usize;
+            match &chunk[4..] {
+                b"PLTE" => {
+                    ensure!(
+                        length <= MAX_PALETTE_COLORS * 3 && length.is_multiple_of(3),
+                        "the PLTE chunk has {length} bytes"
+                    );
+                    let palette = &mut input[..length];
+                    reader.read_exact(palette)?;
+                    for (color, [red, green, blue]) in
+                        colors.iter_mut().zip(palette.as_chunks::<3>().0)
+                    {
+                        *color = rgb565(*red, *green, *blue);
+                    }
+                    color_count = length / 3;
+                }
+                b"IDAT" => {
+                    let image = Image {
+                        header,
+                        colors: &colors[..color_count],
+                    };
+                    let mut remaining = length;
+                    while remaining > 0 {
+                        let size = remaining.min(INPUT_SIZE);
+                        reader.read_exact(&mut input[..size])?;
+                        inflater.feed(&input[..size], &mut rows, &image, &mut on_row)?;
+                        remaining -= size;
+                    }
+                }
+                b"IEND" => break,
+                _ => skip(&mut reader, length, input)?,
+            }
+            // The CRC of the chunk.
+            skip(&mut reader, 4, input)?;
+        }
+
+        ensure!(
+            rows.index == header.height,
+            "the image stopped after {} rows",
+            rows.index
+        );
+        Ok(header)
+    }
 }

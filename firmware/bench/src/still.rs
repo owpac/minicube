@@ -11,12 +11,12 @@ use std::time::Instant;
 
 use anyhow::{Result, ensure};
 use embedded_graphics_core::pixelcolor::{Rgb565, RgbColor};
+use minicube_device::png::{self, Decoder, Header};
 
 use crate::animation::Source;
 use crate::download::{self, Stream};
 use crate::memory::{self, Probe};
 use crate::panel::{HEIGHT, STRIP_PIXELS, STRIP_ROWS, Screen, WIDTH, rgb565};
-use crate::png_stream::{self, Header};
 use crate::stats::{milliseconds, summary};
 use crate::tjpgd::{self, ImageInfo, POOL_WORDS};
 use crate::worker::{Bench, let_idle_tasks_run};
@@ -75,21 +75,26 @@ pub fn show_jpeg(
 /// Decodes a PNG image, row after row. With a screen, sends the pixels
 /// to the display in strips of 16 rows.
 pub fn show_png(
+    decoder: &mut Decoder,
     reader: impl Read,
     strip: &mut [Rgb565],
     mut screen: Option<&mut Screen>,
     probe: &mut Probe,
 ) -> Result<Header> {
     let mut strip_rows: u16 = 0;
-    png_stream::decode(reader, |image, row_index, row| {
-        let Some(screen) = screen.as_deref_mut() else {
-            return Ok(());
-        };
-        let (width, height) = (image.header.width, image.header.height);
+    let check_size = |header: &Header| {
+        let (width, height) = (header.width, header.height);
         ensure!(
             width <= WIDTH && height <= HEIGHT,
             "the image is {width} x {height} pixels: the limit is {WIDTH} x {HEIGHT}"
         );
+        Ok(())
+    };
+    decoder.decode(reader, check_size, |image, row_index, row| {
+        let Some(screen) = screen.as_deref_mut() else {
+            return Ok(());
+        };
+        let (width, height) = (image.header.width, image.header.height);
         let stride = usize::from(width);
         let start = usize::from(strip_rows) * stride;
         image.to_rgb565(row, &mut strip[start..start + stride]);
@@ -163,17 +168,33 @@ pub fn png(bench: &mut Bench, url: &str, source: Source, count: usize) -> Result
     match source {
         Source::Memory => {
             let download =
-                download::to_memory(url, MAX_IMAGE_SIZE, png_stream::MEMORY, &mut probe)?;
-            memory::ensure_free(png_stream::MEMORY, png_stream::LARGEST_BLOCK)?;
+                download::to_memory(url, MAX_IMAGE_SIZE, png::memory(WIDTH), &mut probe)?;
+            memory::ensure_free(png::memory(WIDTH), png::LARGEST_BLOCK)?;
+            let mut decoder = Decoder::new(WIDTH)?;
+            probe.sample();
             // A first decode checks the file before the measures.
-            let header = show_png(Cursor::new(&download.data), &mut strip, None, &mut probe)?;
+            let header = show_png(
+                &mut decoder,
+                Cursor::new(&download.data),
+                &mut strip,
+                None,
+                &mut probe,
+            )?;
             let decode_times = timed(count, &mut probe, |probe| {
-                show_png(Cursor::new(&download.data), &mut strip, None, probe).map(drop)
+                show_png(
+                    &mut decoder,
+                    Cursor::new(&download.data),
+                    &mut strip,
+                    None,
+                    probe,
+                )
+                .map(drop)
             })?;
             let screen = bench.screen()?;
             screen.clear()?;
             let show_times = timed(count, &mut probe, |probe| {
                 show_png(
+                    &mut decoder,
                     Cursor::new(&download.data),
                     &mut strip,
                     Some(&mut *screen),
@@ -188,7 +209,9 @@ pub fn png(bench: &mut Bench, url: &str, source: Source, count: usize) -> Result
             let _ = writeln!(text, "Decode and display: {}", summary(&show_times, "ms"));
         }
         Source::Stream => {
-            memory::ensure_free(png_stream::MEMORY, png_stream::LARGEST_BLOCK)?;
+            memory::ensure_free(png::memory(WIDTH), png::LARGEST_BLOCK)?;
+            let mut decoder = Decoder::new(WIDTH)?;
+            probe.sample();
             let screen = bench.screen()?;
             screen.clear()?;
             let mut totals = Vec::with_capacity(count);
@@ -200,6 +223,7 @@ pub fn png(bench: &mut Bench, url: &str, source: Source, count: usize) -> Result
                 let start = Instant::now();
                 let mut stream = Stream::new(download::get(url)?);
                 header = Some(show_png(
+                    &mut decoder,
                     &mut stream,
                     &mut strip,
                     Some(&mut *screen),

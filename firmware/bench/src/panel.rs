@@ -16,6 +16,7 @@ use esp_idf_svc::hal::gpio::{AnyIOPin, Output, OutputPin, PinDriver};
 use esp_idf_svc::hal::spi::config::{Config, DriverConfig, MODE_3};
 use esp_idf_svc::hal::spi::{Dma, SpiAnyPins, SpiDeviceDriver, SpiDriver};
 use esp_idf_svc::hal::units::Hertz;
+pub use minicube_device::png::rgb565;
 use mipidsi::interface::SpiInterface;
 use mipidsi::models::ST7789;
 use mipidsi::options::{ColorInversion, ColorOrder, Orientation};
@@ -116,11 +117,6 @@ impl Screen {
     pub fn clear(&mut self) -> Result<()> {
         self.panel.clear(Rgb565::BLACK).map_err(display_error)
     }
-}
-
-/// RGB565 color of an RGB888 color.
-pub fn rgb565(red: u8, green: u8, blue: u8) -> Rgb565 {
-    Rgb565::new(red >> 3, green >> 2, blue >> 3)
 }
 
 /// Time to send full frames from a buffer in RAM, without a decoder.

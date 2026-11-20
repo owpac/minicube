@@ -19,12 +19,16 @@ minicube-device = { path = "device" }
 [profile.release]
 opt-level = "s"
 
-# The bench firmware measures the speed of the decoders. Thus the bench
-# and its decoder crates use the speed optimization. With build-std, an
-# override also applies to the crates of std: std uses miniz_oxide 0.9
-# and adler2. Thus the override has the version 0.8 of the bench, and
-# adler2 has no override. The other firmwares do not change.
+# The bench firmware measures the speed of the decoders. Thus the bench,
+# the shared library with the PNG decoder, and the decoder crates use
+# the speed optimization. With build-std, an override also applies to
+# the crates of std: std uses miniz_oxide 0.9 and adler2. Thus the
+# override has the version 0.8 of the PNG decoder, and adler2 has no
+# override.
 [profile.release.package.minicube-bench]
+opt-level = 3
+
+[profile.release.package.minicube-device]
 opt-level = 3
 
 [profile.release.package.gif]

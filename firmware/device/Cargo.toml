@@ -8,5 +8,8 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+embedded-graphics-core = "0.4.1"
 esp-idf-svc.workspace = true
 log.workspace = true
+# Inflate for the PNG decoder of png.rs.
+miniz_oxide = { version = "0.8", default-features = false }

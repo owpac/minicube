@@ -18,7 +18,6 @@ mod download;
 mod endpoints;
 mod memory;
 mod panel;
-mod png_stream;
 mod stats;
 mod still;
 mod tjpgd;
