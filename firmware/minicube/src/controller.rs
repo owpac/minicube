@@ -34,6 +34,10 @@ const TICK: Duration = Duration::from_millis(100);
 const PUBLISH_INTERVAL: Duration = Duration::from_secs(1);
 /// Time for the HTTP server to send its last response.
 const RESTART_DELAY: Duration = Duration::from_secs(1);
+/// A change of the settings waits for this time: the HTTP response of
+/// `/config` must leave the device before a change of the Wi-Fi
+/// network.
+const SETTINGS_DELAY: Duration = Duration::from_secs(2);
 /// The trace records the step "running" after this time.
 const RUNNING_TIME: Duration = Duration::from_secs(60);
 /// The crash counter goes back to 0 after this time of normal work.
@@ -121,6 +125,8 @@ struct Controller {
     display_error: Option<String>,
     backlight_error: Option<String>,
     settings_result: Option<String>,
+    /// Settings of `/config` that wait for `SETTINGS_DELAY`.
+    pending_settings: Option<(Settings, Changes, Instant)>,
 }
 
 pub fn run() -> Result<()> {
@@ -261,6 +267,7 @@ pub fn run() -> Result<()> {
         display_error,
         backlight_error,
         settings_result: None,
+        pending_settings: None,
     };
     if !client_running {
         controller.server_message = vec![
@@ -328,6 +335,14 @@ impl Controller {
             while let Ok(command) = receiver.try_recv() {
                 self.handle(command);
             }
+            if self
+                .pending_settings
+                .as_ref()
+                .is_some_and(|(_, _, time)| Instant::now() >= *time)
+                && let Some((settings, changes, _)) = self.pending_settings.take()
+            {
+                self.apply_settings(settings, changes);
+            }
             self.network.keep_connected();
             self.tick_network();
             self.tick_screen();
@@ -359,7 +374,9 @@ impl Controller {
             }
             Command::Refresh => self.request_refresh(),
             Command::Client(command) => self.client_command(command),
-            Command::Settings(settings, changes) => self.apply_settings(*settings, changes),
+            Command::Settings(settings, changes) => {
+                self.pending_settings = Some((*settings, changes, Instant::now() + SETTINGS_DELAY));
+            }
             Command::SetupAccessPoint(open) => {
                 if open {
                     self.open_setup_access_point();
@@ -705,7 +722,7 @@ impl Controller {
             let address = self
                 .network
                 .setup_access_point()
-                .map_or_else(|| "192.168.4.1".to_owned(), |address| address.to_string());
+                .map_or_else(|| "192.168.71.1".to_owned(), |address| address.to_string());
             lines.push(format!("http://{address}/setup"));
         }
         lines

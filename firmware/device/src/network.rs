@@ -213,12 +213,13 @@ impl Network {
             ..Default::default()
         };
         let station = self.station.clone().unwrap_or_default();
-        self.wifi
-            .set_configuration(&Configuration::Mixed(station, access_point.clone()))?;
-        if !self.wifi.is_started()? {
-            self.wifi.start()?;
-        }
+        self.apply(&Configuration::Mixed(station, access_point.clone()), false)?;
         self.setup_access_point = Some(access_point);
+        // A restart of the driver stops the station: one attempt, and
+        // no more while the access point is open.
+        if self.station.is_some() && matches!(self.wifi.is_connected(), Ok(false)) {
+            let _ = self.wifi.wifi_mut().connect();
+        }
         info!("Setup access point {ssid} is open");
         Ok(())
     }
@@ -229,8 +230,7 @@ impl Network {
             return Ok(());
         }
         let station = self.station.clone().unwrap_or_default();
-        self.wifi
-            .set_configuration(&Configuration::Client(station))?;
+        self.apply(&Configuration::Client(station), false)?;
         // The next call of `keep_connected` tries at once.
         if let Some(time) = Instant::now().checked_sub(RECONNECT_INTERVAL) {
             self.last_attempt = time;
@@ -250,7 +250,8 @@ impl Network {
                 warn!("Station: {error:#}");
                 if let Some(previous) = previous {
                     self.station = Some(previous.clone());
-                    self.apply_station(previous)?;
+                    let configuration = self.configuration(previous);
+                    self.apply(&configuration, true)?;
                     let _ = self.wifi.wifi_mut().connect();
                 }
                 self.last_attempt = Instant::now();
@@ -259,27 +260,47 @@ impl Network {
         }
     }
 
-    fn apply_station(&mut self, station: ClientConfiguration) -> Result<()> {
-        let configuration = match &self.setup_access_point {
+    /// The configuration of the driver for a station, with the setup
+    /// access point if it is open.
+    fn configuration(&self, station: ClientConfiguration) -> Configuration {
+        match &self.setup_access_point {
             Some(access_point) => Configuration::Mixed(station, access_point.clone()),
             None => Configuration::Client(station),
-        };
-        self.wifi.set_configuration(&configuration)?;
+        }
+    }
+
+    /// Applies a configuration to the driver.
+    ///
+    /// ESP-IDF refuses a station configuration while the station tries
+    /// to connect (`ESP_ERR_WIFI_STATE`). Thus, if the direct change
+    /// gives an error, or if `restart` is true, the function stops the
+    /// driver, applies the configuration, then starts the driver again.
+    /// A restart of the driver stops the station connection.
+    fn apply(&mut self, configuration: &Configuration, restart: bool) -> Result<()> {
+        if !restart {
+            match self.wifi.set_configuration(configuration) {
+                Ok(()) => {
+                    if !self.wifi.is_started()? {
+                        self.wifi.start()?;
+                    }
+                    return Ok(());
+                }
+                Err(error) => warn!("Wi-Fi: {error}, the driver restarts"),
+            }
+        }
+        if self.wifi.is_started()? {
+            self.wifi.stop()?;
+        }
+        self.wifi.set_configuration(configuration)?;
+        self.wifi.start()?;
         Ok(())
     }
 
     fn join_station(&mut self, credentials: &Credentials) -> Result<()> {
         let station = credentials.client_configuration()?;
-        if self.wifi.is_connected().unwrap_or(false) {
-            // An error here is not fatal: the connection can be lost
-            // already.
-            let _ = self.wifi.wifi_mut().disconnect();
-        }
-        self.apply_station(station.clone())?;
+        let configuration = self.configuration(station.clone());
+        self.apply(&configuration, true)?;
         self.station = Some(station);
-        if !self.wifi.is_started()? {
-            self.wifi.start()?;
-        }
 
         let deadline = Instant::now() + STATION_TIMEOUT;
         loop {
