@@ -9,8 +9,9 @@ GeekMagic publishes only binaries of its firmware ([GeekMagicClock/Cube-Max](htt
 1. Done: study of the official firmware, without the device. The results are in [docs/](docs/):
    - [hardware.md](docs/hardware.md): pins, display, backlight, touch pad.
    - [monitor-protocol.md](docs/monitor-protocol.md): protocol of the Monitor application (AIDA64).
-2. Next: read the full flash of the device (partition table, web pages, configuration).
-3. Next: a first Rust firmware that shows text on the display.
+2. Built, not installed: the [rescue firmware](#rescue-firmware), a small Rust firmware that reads the full flash of the device over Wi-Fi.
+3. Next: read the full flash of the device (partition table, web pages, configuration).
+4. Next: a first Rust firmware that shows text on the display.
 
 ## Folders
 
@@ -18,14 +19,16 @@ GeekMagic publishes only binaries of its firmware ([GeekMagicClock/Cube-Max](htt
 |--------|----------|--------|
 | `docs/` | Results of the study | yes |
 | `tools/` | `minicube-tools`, the Python tools of the study | yes |
+| `firmware/` | Rust workspace of the firmware (package `rescue`) | yes |
 | `downloads.toml` | Files to download, with their SHA-256 | yes |
-| `work/` | GeekMagic files, flash dumps, Ghidra projects, decompiled code | no |
-| `.tools/` | Ghidra, Gradle, uv cache, ROM files, temporary files | no (except `.tools/tmp/.gitkeep`) |
+| `work/` | GeekMagic files, flash dumps, Ghidra projects, decompiled code, firmware build output | no |
+| `.tools/` | Ghidra, Gradle, Rust, ESP-IDF, caches, ROM files, temporary files | no (except `.tools/tmp/.gitkeep`) |
 
 Do not commit the files of `work/`:
 
 - The GeekMagic files have no license.
 - A flash dump contains the Wi-Fi password and the API keys of the device.
+- The build output of the rescue firmware contains the Wi-Fi password of the device.
 
 ## Installation
 
@@ -49,6 +52,82 @@ mise exec -- uv run --project tools minicube-tools info work/vendor/FW_Cube-Max_
 
 ```
 
+## Rescue firmware
+
+The rescue firmware is a small Rust application (`firmware/rescue/`, `esp-idf-svc`). You install it with the page `/update` of the official firmware. It gives an HTTP server to read the full flash, and to go back to the official firmware.
+
+### Rust toolchain
+
+The Rust tools are for macOS on Apple silicon. `downloads.toml` gives the version and the SHA-256 of each downloaded binary.
+
+```sh
+mise exec -- uv run --project tools minicube-tools fetch rustup espup ldproxy
+mise exec -- uv run --project tools minicube-tools rust install
+```
+
+`rust install` installs these tools in `.tools/` (approximately 0.9 GB):
+
+- rustup 1.29.3, with `RUSTUP_HOME=.tools/rustup` and `CARGO_HOME=.tools/cargo`.
+- The Rust toolchain `esp` 1.100.0.0 for Xtensa and its LLVM, with espup 0.19.0.
+- ldproxy 0.3.2.
+
+The first build downloads ESP-IDF v5.5.5 and its tools into `.tools/espressif/` (approximately 2 GB, 10 minutes). The file `firmware/.cargo/config.toml` gives the ESP-IDF version. The file `firmware/Cargo.lock` gives the version of each crate (`esp-idf-svc` 0.53.0).
+
+Each Rust command runs with `HOME=.tools/home`. Thus rustup, espup, cargo and ESP-IDF write nothing in your home folder. They do not use the Rust that is installed on the computer.
+
+### Build
+
+Copy `/.sys/config.json` from the device to `work/device/http/.sys/config.json` first. The build reads the Wi-Fi name (key `a`) and the Wi-Fi password (key `p`) from this file, and puts them in the firmware.
+
+```sh
+mise exec -- uv run --project tools minicube-tools rescue build
+mise exec -- uv run --project tools minicube-tools info work/firmware/minicube-rescue.bin
+```
+
+The OTA image is `work/firmware/minicube-rescue.bin`. The build output (`work/firmware/target/`) and the image contain the Wi-Fi password: do not publish them.
+
+To run another cargo command, use `rust run`. It runs the command in `firmware/`, with the Rust environment:
+
+```sh
+mise exec -- uv run --project tools minicube-tools rust run -- cargo fmt --check
+mise exec -- uv run --project tools minicube-tools rust run -- cargo clippy --release -- -D warnings
+```
+
+### Behavior
+
+1. The firmware writes its log to UART0 (115200 baud).
+2. It connects to the Wi-Fi network of the build.
+3. If it does not connect in 30 s, it starts the access point `minicube-rescue` (WPA2, password `minicube-rescue`). Its address is then `http://192.168.4.1/`.
+4. It starts an HTTP server on port 80.
+
+| Endpoint | Result |
+|----------|--------|
+| `GET /` | Text report: versions, chip, MAC address, flash size, running partition, boot partition, OTA state, flash encryption, secure boot, partitions, application descriptions, free heap |
+| `GET /partitions.bin` | The raw partition table: `0xC00` bytes at the flash offset `0x8000` |
+| `GET /flash` | The full flash, with a `Content-Length` header. The parameters `offset` and `length` select a part (decimal, or hexadecimal with `0x`) |
+| `POST /boot-official?confirm=yes` | Selects the other application partition as the boot partition, then restarts |
+| `POST /ota?confirm=yes` | Writes the request body (an application image) to the other application partition, selects it as the boot partition, then restarts |
+| `POST /reboot?confirm=yes` | Restarts |
+
+Without `confirm=yes`, a `POST` endpoint answers 400 and does nothing.
+
+```sh
+curl http://<address>/
+curl -o work/device/flash.bin http://<address>/flash
+curl -X POST 'http://<address>/boot-official?confirm=yes'
+curl -X POST --data-binary @work/vendor/FW_Cube-Max_V3.3.45EN.bin 'http://<address>/ota?confirm=yes'
+```
+
+### Safety
+
+- The firmware does not initialize, erase or write the NVS partition. The Wi-Fi driver keeps its settings in RAM.
+- The firmware writes the flash only in 2 endpoints. `/boot-official` writes the OTA data partition. `/ota` writes the other application partition and the OTA data partition.
+- `/ota` replaces the official firmware in the other partition. The new application starts in the OTA state "undefined": the bootloader does not roll it back.
+- If `/ota` stops before the end, the other partition has no correct application, and the boot partition does not change. Send the image again.
+- The firmware does not mark itself as valid, so it stays in the OTA state "pending verify". If the bootloader has the rollback option, a restart or a power cycle starts the official firmware again. Thus `/reboot` also goes back to the official firmware. The rollback option of the bootloader is probable, but not confirmed.
+- If the bootloader has no rollback option, the rescue firmware starts again after a power cycle. Use `/boot-official` to go back to the official firmware.
+- The HTTP server has no authentication, and `/flash` gives the Wi-Fi password of the device. Use the firmware only on a network that you trust.
+
 ## Local files
 
 Each tool of the project keeps its files in the repository:
@@ -56,6 +135,9 @@ Each tool of the project keeps its files in the repository:
 - Ghidra keeps its settings, its cache and its temporary files in `.tools/ghidra-home/`.
 - Gradle keeps its files in `.tools/gradle-home/`.
 - uv keeps its cache in `.tools/uv-cache/` (variable `UV_CACHE_DIR` of `mise.toml`).
+- rustup and cargo keep their files in `.tools/rustup/` and `.tools/cargo/`. ESP-IDF keeps its files in `.tools/espressif/`, and pip keeps its cache in `.tools/pip-cache/`.
+- A tool that writes in the home folder writes in `.tools/home/` (variable `HOME` of the Rust commands).
+- cargo writes the build output of the firmware in `work/firmware/target/`.
 - The temporary files go to `.tools/tmp/` (variable `TMPDIR` of `mise.toml`).
 
 To remove all the local files, remove `.tools/` and `work/`, then run `mise prune` to remove Java 25 if no other project uses it.

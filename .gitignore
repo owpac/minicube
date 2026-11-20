@@ -1,4 +1,5 @@
-# Local tools and caches (Ghidra, Gradle, uv cache, temporary files).
+# Local tools and caches (Ghidra, Gradle, Rust, ESP-IDF, uv cache,
+# temporary files).
 # Git keeps only .tools/tmp/.gitkeep: mise.toml sets TMPDIR to this
 # folder, and the folder must exist.
 /.tools/*
@@ -6,9 +7,11 @@
 /.tools/tmp/*
 !/.tools/tmp/.gitkeep
 
-# Local data: vendor files, flash dumps, decompiler output.
-# The vendor files have no license. The flash dumps contain the Wi-Fi
-# password and the API keys of the device. Never commit them.
+# Local data: vendor files, flash dumps, decompiler output, firmware
+# build output (work/firmware/).
+# The vendor files have no license. The flash dumps and the firmware
+# build output contain the Wi-Fi password of the device. The flash
+# dumps also contain its API keys. Never commit them.
 /work/
 
 # Python
@@ -18,7 +21,8 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 
-# Rust
+# Rust. cargo writes the build output of firmware/ in work/firmware/.
+# These 2 lines ignore the default folders of cargo and esp-idf-sys.
 target/
 .embuild/
 
