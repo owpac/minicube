@@ -1,34 +1,40 @@
 //! Events of the touch pad: click, double click and long press.
 //!
 //! The firmware reads the raw value of the touch pad at a fixed
-//! interval (50 ms). The raw value decreases when a finger touches the
-//! pad. The test on the device of 2026-11-20 gave approximately 1150
-//! without a touch, and a threshold at 80 % of this value counted each
-//! touch correctly.
+//! interval (25 ms). The raw value decreases when a finger touches the
+//! pad. The tests on the device of 2026-11-20 gave approximately 1150
+//! without a touch, and values down to 3 during a touch.
 //!
-//! The decoder filters the raw values, follows a slow change of the
-//! value without a touch (temperature, humidity), and gives the events.
+//! A touch starts after 2 raw values in a row below the threshold, and
+//! stops after 2 raw values in a row above the release level. A moving
+//! average of 4 values stopped the touch approximately 350 ms after the
+//! end, because the values during a touch are very low: the 2 touches
+//! of a double click became one touch. The filtered value stays in the
+//! report only. The decoder also follows a slow change of the value
+//! without a touch (temperature, humidity).
 
-/// The pad is touched when the filtered value is less than this part
-/// of the baseline.
+/// The pad is touched when a raw value is less than this part of the
+/// baseline.
 pub const THRESHOLD_PERCENT: u32 = 80;
-/// The touch stops when the filtered value is more than this part of
-/// the baseline. The difference with the threshold prevents a fast
-/// series of touches near the threshold.
+/// The touch stops when a raw value is more than this part of the
+/// baseline. The difference with the threshold prevents a fast series
+/// of touches near the threshold.
 pub const RELEASE_PERCENT: u32 = 85;
-/// The filtered value is the average of approximately this number of
-/// last reads (exponential moving average).
+/// Number of raw values in a row that start or stop a touch.
+const CONFIRM_READS: u8 = 2;
+/// The filtered value (for the report) is the average of
+/// approximately this number of last reads.
 const FILTER_READS: u32 = 4;
 /// The baseline follows the value without a touch with this time
-/// constant, in reads (256 reads of 50 ms: approximately 13 s).
-const BASELINE_READS: u32 = 256;
+/// constant, in reads (512 reads of 25 ms: approximately 13 s).
+const BASELINE_READS: u32 = 512;
 /// The baseline does not change during this time after a touch.
 const BASELINE_PAUSE_MS: u64 = 2_000;
 /// A touch of less than this time is a click.
 pub const CLICK_MAX_MS: u64 = 1_000;
 /// A second click must start before this time after the end of the
 /// first click to make a double click.
-pub const DOUBLE_CLICK_GAP_MS: u64 = 400;
+pub const DOUBLE_CLICK_GAP_MS: u64 = 500;
 /// A touch of this time or more is a long press.
 pub const LONG_PRESS_MS: u64 = 5_000;
 
@@ -74,6 +80,10 @@ pub struct Decoder {
     baseline_x16: u32,
     state: State,
     last_touch: Option<u64>,
+    /// Raw values in a row below the threshold, and above the release
+    /// level.
+    low_reads: u8,
+    high_reads: u8,
     reading: Reading,
 }
 
@@ -86,6 +96,8 @@ impl Decoder {
             baseline_x16,
             state: State::Idle,
             last_touch: None,
+            low_reads: 0,
+            high_reads: 0,
             reading: Reading {
                 raw: baseline,
                 filtered: baseline,
@@ -108,10 +120,20 @@ impl Decoder {
         let threshold = self.baseline_x16 * THRESHOLD_PERCENT / 100;
         let release = self.baseline_x16 * RELEASE_PERCENT / 100;
         let was_touched = self.reading.is_touched;
-        let is_touched = if was_touched {
-            self.filtered_x16 < release
+        self.low_reads = if raw_x16 < threshold {
+            self.low_reads.saturating_add(1)
         } else {
-            self.filtered_x16 < threshold
+            0
+        };
+        self.high_reads = if raw_x16 > release {
+            self.high_reads.saturating_add(1)
+        } else {
+            0
+        };
+        let is_touched = if was_touched {
+            self.high_reads < CONFIRM_READS
+        } else {
+            self.low_reads >= CONFIRM_READS
         };
         if is_touched {
             self.last_touch = Some(now);
@@ -180,8 +202,9 @@ mod tests {
     use super::*;
 
     const BASE: u16 = 1150;
-    const TOUCH: u16 = 600;
-    const STEP: u64 = 50;
+    /// A raw value during a touch, as measured on the device.
+    const TOUCH: u16 = 3;
+    const STEP: u64 = 25;
 
     /// Sends `count` reads of `raw`, from the time `*now`. Gives the
     /// events.
@@ -199,20 +222,33 @@ mod tests {
         let mut decoder = Decoder::new(BASE);
         let mut now = 0;
         let mut events = feed(&mut decoder, &mut now, TOUCH, 6);
-        events.extend(feed(&mut decoder, &mut now, BASE, 6));
+        events.extend(feed(&mut decoder, &mut now, BASE, 12));
         assert!(events.is_empty(), "the click waits for the gap");
-        events.extend(feed(&mut decoder, &mut now, BASE, 10));
+        events.extend(feed(&mut decoder, &mut now, BASE, 20));
         assert_eq!(events, [Event::Click]);
     }
 
     #[test]
-    fn two_short_touches_are_one_double_click() {
+    fn a_fast_double_touch_is_one_double_click() {
+        // Touches of 100 ms with a gap of 100 ms.
         let mut decoder = Decoder::new(BASE);
         let mut now = 0;
         let mut events = feed(&mut decoder, &mut now, TOUCH, 4);
-        events.extend(feed(&mut decoder, &mut now, BASE, 3));
+        events.extend(feed(&mut decoder, &mut now, BASE, 4));
         events.extend(feed(&mut decoder, &mut now, TOUCH, 4));
-        events.extend(feed(&mut decoder, &mut now, BASE, 20));
+        events.extend(feed(&mut decoder, &mut now, BASE, 40));
+        assert_eq!(events, [Event::DoubleClick]);
+    }
+
+    #[test]
+    fn a_slow_double_touch_is_one_double_click() {
+        // Touches of 200 ms with a gap of 400 ms.
+        let mut decoder = Decoder::new(BASE);
+        let mut now = 0;
+        let mut events = feed(&mut decoder, &mut now, TOUCH, 8);
+        events.extend(feed(&mut decoder, &mut now, BASE, 16));
+        events.extend(feed(&mut decoder, &mut now, TOUCH, 8));
+        events.extend(feed(&mut decoder, &mut now, BASE, 40));
         assert_eq!(events, [Event::DoubleClick]);
     }
 
@@ -220,8 +256,8 @@ mod tests {
     fn a_touch_of_five_seconds_is_one_long_press() {
         let mut decoder = Decoder::new(BASE);
         let mut now = 0;
-        let mut events = feed(&mut decoder, &mut now, TOUCH, 140);
-        events.extend(feed(&mut decoder, &mut now, BASE, 20));
+        let mut events = feed(&mut decoder, &mut now, TOUCH, 240);
+        events.extend(feed(&mut decoder, &mut now, BASE, 40));
         assert_eq!(events, [Event::LongPress]);
     }
 
@@ -229,8 +265,8 @@ mod tests {
     fn a_touch_of_two_seconds_gives_no_event() {
         let mut decoder = Decoder::new(BASE);
         let mut now = 0;
-        let mut events = feed(&mut decoder, &mut now, TOUCH, 40);
-        events.extend(feed(&mut decoder, &mut now, BASE, 20));
+        let mut events = feed(&mut decoder, &mut now, TOUCH, 80);
+        events.extend(feed(&mut decoder, &mut now, BASE, 40));
         assert!(events.is_empty());
     }
 
@@ -239,7 +275,7 @@ mod tests {
         let mut decoder = Decoder::new(BASE);
         let mut now = 0;
         let mut events = feed(&mut decoder, &mut now, TOUCH, 1);
-        events.extend(feed(&mut decoder, &mut now, BASE, 20));
+        events.extend(feed(&mut decoder, &mut now, BASE, 40));
         assert!(events.is_empty());
         assert!(!decoder.reading().is_touched);
     }
@@ -248,12 +284,12 @@ mod tests {
     fn the_baseline_follows_a_slow_change_but_not_a_touch() {
         let mut decoder = Decoder::new(BASE);
         let mut now = 0;
-        feed(&mut decoder, &mut now, 1000, 2000);
+        feed(&mut decoder, &mut now, 1000, 4000);
         let baseline = decoder.reading().baseline;
         assert!((995..=1005).contains(&baseline), "baseline {baseline}");
         // A touch relative to the new baseline is a click.
-        let mut events = feed(&mut decoder, &mut now, 500, 4);
-        events.extend(feed(&mut decoder, &mut now, 1000, 20));
+        let mut events = feed(&mut decoder, &mut now, 500, 6);
+        events.extend(feed(&mut decoder, &mut now, 1000, 40));
         assert_eq!(events, [Event::Click]);
         assert_eq!(decoder.reading().minimum_raw, 500);
     }

@@ -20,7 +20,7 @@ use crate::state::{self, Command, Shared};
 const PAD: sys::touch_pad_t = sys::touch_pad_t_TOUCH_PAD_NUM9;
 /// Number of reads for the baseline. Nobody must touch the pad then.
 const BASELINE_READS: u32 = 16;
-const READ_INTERVAL: Duration = Duration::from_millis(50);
+const READ_INTERVAL: Duration = Duration::from_millis(25);
 const STACK_SIZE: usize = 6 * 1024;
 
 /// Starts the thread that reads the touch pad.
