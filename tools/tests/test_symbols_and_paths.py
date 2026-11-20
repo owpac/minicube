@@ -65,8 +65,8 @@ def test_find_project_paths_finds_the_manifest_in_a_parent(
     assert paths.vendor == tmp_path / "work" / "vendor"
 
 
-def test_find_project_paths_refuses_a_folder_without_manifest(
-    tmp_path: Path,
-) -> None:
+def test_find_project_paths_refuses_a_folder_without_manifest() -> None:
+    # The root folder has no parent. tmp_path can be in the repository,
+    # because mise.toml sets TMPDIR to .tools/tmp/.
     with pytest.raises(ProjectRootError, match=r"No downloads\.toml"):
-        find_project_paths(tmp_path, {})
+        find_project_paths(Path("/"), {})

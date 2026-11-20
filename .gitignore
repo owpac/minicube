@@ -1,5 +1,10 @@
-# Local tools and caches (JDK, Ghidra, uv cache, Rust toolchain).
-/.tools/
+# Local tools and caches (Ghidra, Gradle, uv cache, temporary files).
+# Git keeps only .tools/tmp/.gitkeep: mise.toml sets TMPDIR to this
+# folder, and the folder must exist.
+/.tools/*
+!/.tools/tmp/
+/.tools/tmp/*
+!/.tools/tmp/.gitkeep
 
 # Local data: vendor files, flash dumps, decompiler output.
 # The vendor files have no license. The flash dumps contain the Wi-Fi

@@ -20,7 +20,7 @@ GeekMagic publishes only binaries of its firmware ([GeekMagicClock/Cube-Max](htt
 | `tools/` | `minicube-tools`, the Python tools of the study | yes |
 | `downloads.toml` | Files to download, with their SHA-256 | yes |
 | `work/` | GeekMagic files, flash dumps, Ghidra projects, decompiled code | no |
-| `.tools/` | Ghidra, Gradle, uv cache, ROM files | no |
+| `.tools/` | Ghidra, Gradle, uv cache, ROM files, temporary files | no (except `.tools/tmp/.gitkeep`) |
 
 Do not commit the files of `work/`:
 
@@ -56,6 +56,7 @@ Each tool of the project keeps its files in the repository:
 - Ghidra keeps its settings, its cache and its temporary files in `.tools/ghidra-home/`.
 - Gradle keeps its files in `.tools/gradle-home/`.
 - uv keeps its cache in `.tools/uv-cache/` (variable `UV_CACHE_DIR` of `mise.toml`).
+- The temporary files go to `.tools/tmp/` (variable `TMPDIR` of `mise.toml`).
 
 To remove all the local files, remove `.tools/` and `work/`, then run `mise prune` to remove Java 25 if no other project uses it.
 

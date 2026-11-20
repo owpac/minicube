@@ -13,5 +13,7 @@ python = "3.14"
 
 [env]
 UV_CACHE_DIR = "{{config_root}}/.tools/uv-cache"
+# Temporary files of pytest, uv, clang and the other tools.
+TMPDIR = "{{config_root}}/.tools/tmp"
 UV_PYTHON_DOWNLOADS = "never"
 MINICUBE_ROOT = "{{config_root}}"
