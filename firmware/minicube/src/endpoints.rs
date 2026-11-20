@@ -6,7 +6,7 @@
 //!
 //! An endpoint changes nothing in the drivers: it sends a command to
 //! the main loop. Exceptions: `/validate` and `/ota` call the OTA
-//! functions of ESP-IDF, and `/panic` stops the firmware.
+//! functions of ESP-IDF.
 
 use std::sync::mpsc::Sender;
 
@@ -107,7 +107,7 @@ pub fn register(
         };
         match result {
             Ok((next, changes)) if changes.any() => {
-                let _ = config_commands.send(Command::Settings(Box::new(next), changes));
+                let _ = config_commands.send(Command::Settings(Box::new(next)));
                 send_text(
                     request,
                     202,
@@ -257,11 +257,6 @@ pub fn register(
         }
     })?;
 
-    // Test of the safe mode. To remove after the test on the device.
-    guarded(server, "/panic", |request| {
-        send_text(request, 200, "The firmware stops with a panic.\n")?;
-        panic!("POST /panic: test of the safe mode");
-    })?;
     Ok(())
 }
 

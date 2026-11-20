@@ -964,7 +964,7 @@ checksum = "c3c8dda44ff03a2f238717214da50f65d5a53b45cd213a7370424ffdb6fae815"
 
 [[package]]
 name = "minicube"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "embedded-graphics",

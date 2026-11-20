@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use embedded_graphics::pixelcolor::{Rgb565, RgbColor};
+use esp_idf_svc::handle::RawHandle;
 use esp_idf_svc::http::Method;
 use esp_idf_svc::http::client::{Configuration, EspHttpConnection};
 use esp_idf_svc::sys;
@@ -132,6 +133,12 @@ pub struct Client {
     pub cycles: u32,
     /// Number of correct `/api/display` responses.
     pub successes: u32,
+    /// Number of images that the display showed completely.
+    pub shown_images: u32,
+    /// Server of the last request. The client uses the connection again
+    /// only for an image on this server: the connection keeps the
+    /// headers of the API (the API key).
+    server_url: String,
     pub heap: HeapReport,
 }
 
@@ -163,6 +170,8 @@ impl Client {
             next_log_id: 1,
             cycles: 0,
             successes: 0,
+            shown_images: 0,
+            server_url: String::new(),
             heap: HeapReport::default(),
         };
         client.set_keep_decoder(keep_decoder)?;
@@ -240,6 +249,7 @@ impl Client {
         context: &Context,
     ) -> Result<(DisplayOutcome, Option<(String, String)>)> {
         self.cycles = self.cycles.wrapping_add(1);
+        self.server_url = context.server_url.to_owned();
         let monitor = HeapMonitor::start();
         let result = self.display_steps(context);
         let minimum = monitor.stop();
@@ -385,6 +395,7 @@ impl Client {
         match &result {
             Ok(()) => {
                 self.current = Some(image.clone());
+                self.shown_images = self.shown_images.wrapping_add(1);
                 if self.pending.as_ref() == Some(image) {
                     self.pending = None;
                 }
@@ -410,6 +421,12 @@ impl Client {
         image: &ImageRef,
         largest_block: &mut usize,
     ) -> Result<(), ImageError> {
+        // The connection keeps the headers of the API: only an image of
+        // the same server can use it.
+        let origin = format!("{}/", self.server_url);
+        if !image.url.starts_with(&origin) {
+            self.close();
+        }
         // The server can close the connection of /api/display: then one
         // more attempt with a new connection.
         let is_reused = self.connection.is_some();
@@ -454,6 +471,7 @@ impl Client {
         }
         let mut size_error = None;
         let mut draw_error = None;
+        let mut has_drawn = false;
         let strip = &mut self.strip;
         let mut strip_rows: u16 = 0;
         let result = decoder.decode(
@@ -477,6 +495,7 @@ impl Client {
                 if strip_rows == STRIP_ROWS || row_index + 1 == HEIGHT {
                     let top = row_index + 1 - strip_rows;
                     let pixels = &strip[..usize::from(strip_rows) * stride];
+                    has_drawn = true;
                     if let Err(error) = screen.draw_rows(top, WIDTH, pixels) {
                         let text = format!("display: {error:#}");
                         draw_error = Some(text.clone());
@@ -488,17 +507,22 @@ impl Client {
                 Ok(())
             },
         );
+        // After an error, the display can show a part of the new image.
+        if result.is_err() && has_drawn {
+            self.current = None;
+        }
         if let Some(error) = size_error {
             return Err(ImageError::Format(anyhow!(error)));
         }
         if let Some(error) = draw_error {
             return Err(ImageError::Network(anyhow!(error)));
         }
-        // A cut body is a network error. Another error of the decoder
-        // comes from the file: an interlaced PNG, a bad filter, a bad
-        // zlib stream.
+        // A body that stops before its Content-Length is a network error.
+        // Another error of the decoder comes from the file: an interlaced
+        // PNG, a bad filter, a bad zlib stream, a file without its end.
+        let is_complete = length.is_some_and(|length| stream.bytes >= length);
         let header = result.map_err(|error| {
-            if stream.is_cut {
+            if stream.is_cut && !is_complete {
                 ImageError::Network(error)
             } else {
                 ImageError::Format(error)
@@ -525,7 +549,13 @@ impl Client {
     fn open_image(&mut self, image: &ImageRef) -> Result<Option<usize>, OpenError> {
         let timeout = self.image_timeout;
         let connection = match self.connection.as_mut() {
-            Some(connection) => connection,
+            Some(connection) => {
+                // The connection of the API has the time limit of the API.
+                let milliseconds = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
+                // SAFETY: the handle comes from the open connection.
+                unsafe { sys::esp_http_client_set_timeout_ms(connection.handle(), milliseconds) };
+                connection
+            }
             None => {
                 ensure_tls_memory().map_err(OpenError::Memory)?;
                 let connection = new_connection(timeout).map_err(OpenError::Transport)?;

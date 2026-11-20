@@ -11,7 +11,7 @@ use minicube_device::memory::kib;
 use minicube_device::network::Link;
 use minicube_logic::button::{Event, Reading};
 use minicube_logic::night::format_time;
-use minicube_logic::settings::{Changes, Settings};
+use minicube_logic::settings::Settings;
 
 /// Screens of the device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,7 +62,8 @@ pub enum Command {
     /// A new `/api/display` request now.
     Refresh,
     Client(ClientCommand),
-    Settings(Box<Settings>, Changes),
+    /// New settings. The main loop finds the changes.
+    Settings(Box<Settings>),
     SetupAccessPoint(bool),
     /// `POST /validate` marked the application as valid.
     Validated,

@@ -17,7 +17,7 @@ use minicube_device::ota::{self, State};
 use minicube_device::system;
 use minicube_logic::button::Event;
 use minicube_logic::cycle::{MIN_REQUEST_GAP_SECONDS, SETUP_RETRY_SECONDS};
-use minicube_logic::settings::{Changes, Settings};
+use minicube_logic::settings::{self, Settings};
 use minicube_logic::trmnl;
 
 use crate::backlight::Backlight;
@@ -34,6 +34,8 @@ const TICK: Duration = Duration::from_millis(100);
 const PUBLISH_INTERVAL: Duration = Duration::from_secs(1);
 /// Time for the HTTP server to send its last response.
 const RESTART_DELAY: Duration = Duration::from_secs(1);
+/// Time to the next attempt of the client without Wi-Fi.
+const NO_WIFI_RETRY: Duration = Duration::from_secs(30);
 /// A change of the settings waits for this time: the HTTP response of
 /// `/config` must leave the device before a change of the Wi-Fi
 /// network.
@@ -126,7 +128,7 @@ struct Controller {
     backlight_error: Option<String>,
     settings_result: Option<String>,
     /// Settings of `/config` that wait for `SETTINGS_DELAY`.
-    pending_settings: Option<(Settings, Changes, Instant)>,
+    pending_settings: Option<(Settings, Instant)>,
 }
 
 pub fn run() -> Result<()> {
@@ -338,10 +340,10 @@ impl Controller {
             if self
                 .pending_settings
                 .as_ref()
-                .is_some_and(|(_, _, time)| Instant::now() >= *time)
-                && let Some((settings, changes, _)) = self.pending_settings.take()
+                .is_some_and(|(_, time)| Instant::now() >= *time)
+                && let Some((settings, _)) = self.pending_settings.take()
             {
-                self.apply_settings(settings, changes);
+                self.apply_settings(settings);
             }
             self.network.keep_connected();
             self.tick_network();
@@ -374,8 +376,10 @@ impl Controller {
             }
             Command::Refresh => self.request_refresh(),
             Command::Client(command) => self.client_command(command),
-            Command::Settings(settings, changes) => {
-                self.pending_settings = Some((*settings, changes, Instant::now() + SETTINGS_DELAY));
+            Command::Settings(settings) => {
+                // A second change replaces the first one: it contains the
+                // first one.
+                self.pending_settings = Some((*settings, Instant::now() + SETTINGS_DELAY));
             }
             Command::SetupAccessPoint(open) => {
                 if open {
@@ -479,8 +483,10 @@ impl Controller {
         let now = Instant::now();
         self.last_request = Some(now);
         if !matches!(self.network.link(), Link::Station(_)) {
-            let delay = self.client.health.failure();
-            self.next_display = now + Duration::from_secs(delay);
+            // The error counts for the clock screen, but the next attempt
+            // comes after the reconnection (see `tick_network`).
+            self.client.health.failure();
+            self.next_display = now + NO_WIFI_RETRY;
             self.last_error = Some("no Wi-Fi connection".to_owned());
             return;
         }
@@ -753,7 +759,11 @@ impl Controller {
     fn tick_network(&mut self) {
         let now = Instant::now();
         if matches!(self.network.link(), Link::Station(_)) {
-            self.no_station_since = None;
+            // After a reconnection, the client asks the server at once.
+            if self.no_station_since.take().is_some() && self.client.health.failures() > 0 {
+                self.next_display = now;
+                self.next_image = now;
+            }
         } else if self.no_station_since.is_none() {
             self.no_station_since = Some(now);
         }
@@ -803,7 +813,10 @@ impl Controller {
         self.visible = None;
     }
 
-    fn apply_settings(&mut self, mut next: Settings, changes: Changes) {
+    fn apply_settings(&mut self, mut next: Settings) {
+        // The changes come from the applied settings: the settings of
+        // the endpoint can contain a change that did not apply yet.
+        let changes = settings::changes(&self.settings, &next);
         let mut results = Vec::new();
         if changes.wifi {
             let credentials = Credentials {
@@ -856,7 +869,7 @@ impl Controller {
             || self.started.elapsed() < VALIDATION_DELAY
             || !matches!(self.network.link(), Link::Station(_))
             || self.client.successes == 0
-            || self.client.current.is_none()
+            || self.client.shown_images == 0
             || self.client.health.failures() > 0
         {
             return;

@@ -140,13 +140,18 @@ pub fn apply(
             other => return Err(format!("unknown field {other:?}")),
         }
     }
-    let changes = Changes {
-        wifi: next.wifi_ssid != settings.wifi_ssid || next.wifi_password != settings.wifi_password,
-        server: next.server_url != settings.server_url,
-        clock: next.time_zone != settings.time_zone || next.ntp_server != settings.ntp_server,
-        schedule: next.schedule != settings.schedule,
-    };
+    let changes = changes(settings, &next);
     Ok((next, changes))
+}
+
+/// Parts of the settings that differ between `old` and `new`.
+pub fn changes(old: &Settings, new: &Settings) -> Changes {
+    Changes {
+        wifi: new.wifi_ssid != old.wifi_ssid || new.wifi_password != old.wifi_password,
+        server: new.server_url != old.server_url,
+        clock: new.time_zone != old.time_zone || new.ntp_server != old.ntp_server,
+        schedule: new.schedule != old.schedule,
+    }
 }
 
 /// `apply` for the text of a form.

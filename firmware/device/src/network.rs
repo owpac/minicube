@@ -248,8 +248,10 @@ impl Network {
             Ok(()) => Ok(self.wifi.wifi().sta_netif().get_ip_info()?.ip),
             Err(error) => {
                 warn!("Station: {error:#}");
+                // Without a previous network, the station stops: the
+                // settings of the caller keep no network.
+                self.station.clone_from(&previous);
                 if let Some(previous) = previous {
-                    self.station = Some(previous.clone());
                     let configuration = self.configuration(previous);
                     self.apply(&configuration, true)?;
                     let _ = self.wifi.wifi_mut().connect();
