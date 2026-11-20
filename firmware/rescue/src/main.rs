@@ -15,12 +15,6 @@
 // ldproxy 0.3.2 writes one status line for each link.
 #![allow(linker_messages)]
 
-mod flash;
-mod http;
-mod network;
-mod ota;
-mod system;
-
 use std::thread;
 use std::time::Duration;
 
@@ -29,8 +23,8 @@ use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::hal::peripherals::Peripherals;
 use esp_idf_svc::log::EspLogger;
 use log::{error, info};
-
-use crate::network::Network;
+use minicube_device::network::Network;
+use minicube_device::{http, system};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 /// Time for the HTTP server to send its last response.

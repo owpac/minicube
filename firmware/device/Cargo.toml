@@ -1,0 +1,12 @@
+[package]
+name = "minicube-device"
+description = "Shared code of the firmware of the GeekMagic Cube-Max"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+esp-idf-svc.workspace = true
+log.workspace = true

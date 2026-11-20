@@ -1,11 +1,20 @@
 [workspace]
 resolver = "3"
-members = ["rescue"]
+members = ["device", "rescue"]
 
 [workspace.package]
+# Keep CONFIG_APP_PROJECT_VER of sdkconfig.defaults equal to this value.
+version = "0.1.0"
 edition = "2024"
 license = "MIT"
 publish = false
+
+[workspace.dependencies]
+anyhow = "1"
+embuild = { version = "0.33", features = ["espidf"] }
+esp-idf-svc = "=0.53.0"
+log = "0.4"
+minicube-device = { path = "device" }
 
 [profile.release]
 opt-level = "s"
