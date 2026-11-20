@@ -47,7 +47,6 @@ fn main() {
     if let Err(error) = run() {
         error!("Fatal error: {error:#}");
     }
-    thread::sleep(RESTART_DELAY);
     system::restart();
 }
 
@@ -62,6 +61,9 @@ fn run() -> Result<()> {
         thread::sleep(POLL_INTERVAL);
         network.keep_connected();
     }
+    // The server and the Wi-Fi driver stop when this function returns.
+    // Thus the delay is here.
     info!("Restart");
+    thread::sleep(RESTART_DELAY);
     Ok(())
 }
