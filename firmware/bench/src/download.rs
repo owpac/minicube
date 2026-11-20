@@ -75,6 +75,20 @@ impl Stream {
     }
 }
 
+impl Stream {
+    /// Gives an error if the body stopped before its `Content-Length`.
+    pub fn ensure_complete(&self) -> Result<()> {
+        if let Some(length) = self.response.length {
+            ensure!(
+                self.bytes == length,
+                "the body stopped after {} bytes of {length}",
+                self.bytes
+            );
+        }
+        Ok(())
+    }
+}
+
 impl io::Read for Stream {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let start = Instant::now();
@@ -130,9 +144,7 @@ pub fn to_memory(
         "the file has {length} bytes: the free RAM is not sufficient for the file \
          and the decoder ({decoder_memory} bytes)"
     );
-    let mut data = Vec::new();
-    data.try_reserve_exact(length)?;
-    data.resize(length, 0);
+    let mut data = memory::buffer(length, 0u8)?;
     probe.sample();
     let mut received = 0;
     while received < length {
@@ -154,9 +166,7 @@ pub fn to_memory(
 /// With `keep`, the test also keeps the file in RAM.
 pub fn measure(url: &str, count: usize, read_size: usize, keep: bool) -> Result<String> {
     let mut probe = Probe::start();
-    let mut buffer = Vec::new();
-    buffer.try_reserve_exact(read_size)?;
-    buffer.resize(read_size, 0);
+    let mut buffer = memory::buffer(read_size, 0u8)?;
 
     let mut text = String::from("Test: download\n");
     let _ = writeln!(text, "URL: {url}");

@@ -124,6 +124,16 @@ An MJPEG file is a sequence of baseline JPEG images (`ffmpeg -f mjpeg`, 4:2:0, `
 
 In the stream test, the bench reads the network between the frames. The network and the decoder do not work at the same time.
 
+### Meaning of "decode only"
+
+"Decode only" is the decoder output without the display. This output is not the same for each format:
+
+- JPEG: RGB888 blocks. The ROM decoder also does the color conversion from YCbCr.
+- PNG: unfiltered rows, without the conversion to RGB565.
+- GIF: palette indexes, without the palette lookup.
+
+Thus the "decode only" values of 2 formats do not measure the same work. "Decode and display" has the same work for all the formats: the conversion to RGB565 and the display.
+
 ### Free RAM during the tests
 
 | Test | Smallest free internal RAM |
@@ -158,7 +168,7 @@ Build settings of the bench only (`firmware/bench/sdkconfig.defaults`):
 - `CONFIG_ESP32_REV_MIN_3=y`: no PSRAM cache workaround (the chip is v3.1).
 - `CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y`: the official firmware also runs at 240 MHz. The ESP-IDF default is 160 MHz.
 - The Wi-Fi and lwIP settings stay at the ESP-IDF defaults, as in the minicube firmware.
-- The bench and its decoders (gif, weezl, miniz_oxide 0.8.9) use `opt-level = 3`. The minicube and rescue firmwares do not change.
+- The bench and its decoders (gif, weezl, miniz_oxide 0.8) use `opt-level = 3`. The minicube and rescue firmwares do not change.
 - The measures used a build where adler2 and the std copy of miniz_oxide also had `opt-level = 3`. This build changed the std of the other firmwares. Thus the final `Cargo.toml` does not have these 2 overrides. adler2 does the checksum of the PNG data: the difference is probably a few milliseconds for each PNG image.
 
 The build command gives the bench its own ESP-IDF settings and its own target folder (`work/firmware/target-minicube-bench/`). The generated `sdkconfig` of the build had `CONFIG_SPIRAM=y` and 240 MHz. `GET /` of the bench shows that the build has the PSRAM support, then the result of the PSRAM search.
@@ -229,3 +239,5 @@ The bench firmware was installed 2 times:
 
 1. The first install gave the display, download and JPEG results. Then the firmware stopped during the PNG test with the crate png 0.17 (probable cause: allocation failure), and the bootloader started the official firmware again.
 2. The second install has the stream PNG decoder. Before this install, a test on the Mac compared the decoder with Pillow on 16 PNG types (bit depths 1 to 16, palette, gray, alpha, the 5 filter types, an odd size): the pixels were identical. This install gave the PNG, GIF and MJPEG results.
+
+After the measures, a code review added more checks: the largest free block before a decode, and the end of an MJPEG stream. These checks do not change the measured paths.

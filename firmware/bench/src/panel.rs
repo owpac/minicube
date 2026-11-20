@@ -21,7 +21,7 @@ use mipidsi::models::ST7789;
 use mipidsi::options::{ColorInversion, ColorOrder, Orientation};
 use mipidsi::{Builder, Display};
 
-use crate::memory::Probe;
+use crate::memory::{self, Probe};
 use crate::stats::{milliseconds, summary};
 use crate::worker::let_idle_tasks_run;
 
@@ -129,9 +129,7 @@ pub fn rgb565(red: u8, green: u8, blue: u8) -> Rgb565 {
 /// decoders. Each frame has a different color.
 pub fn measure(screen: &mut Screen, count: usize) -> Result<String> {
     let mut probe = Probe::start();
-    let mut strip = Vec::new();
-    strip.try_reserve_exact(STRIP_PIXELS)?;
-    strip.resize(STRIP_PIXELS, Rgb565::BLACK);
+    let mut strip = memory::buffer(STRIP_PIXELS, Rgb565::BLACK)?;
     probe.sample();
 
     let mut times = Vec::with_capacity(count);

@@ -22,8 +22,8 @@ opt-level = "s"
 # The bench firmware measures the speed of the decoders. Thus the bench
 # and its decoder crates use the speed optimization. With build-std, an
 # override also applies to the crates of std: std uses miniz_oxide 0.9
-# and adler2. Thus the override has the version of the bench, and adler2
-# has no override. The other firmwares do not change.
+# and adler2. Thus the override has the version 0.8 of the bench, and
+# adler2 has no override. The other firmwares do not change.
 [profile.release.package.minicube-bench]
 opt-level = 3
 
@@ -33,7 +33,7 @@ opt-level = 3
 [profile.release.package.weezl]
 opt-level = 3
 
-[profile.release.package."miniz_oxide@0.8.9"]
+[profile.release.package."miniz_oxide@0.8"]
 opt-level = 3
 
 [profile.dev]

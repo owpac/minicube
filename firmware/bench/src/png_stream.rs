@@ -33,6 +33,8 @@ const MAX_PALETTE_SIZE: usize = 256 * 3;
 /// Approximate memory of one decode: window, inflate state, input
 /// buffer and 2 rows.
 pub const MEMORY: usize = WINDOW_SIZE + 12 * 1024 + INPUT_SIZE + 2 * 1024;
+/// Largest block of one decode: the window.
+pub const LARGEST_BLOCK: usize = WINDOW_SIZE;
 
 /// Fields of the `IHDR` chunk.
 #[derive(Clone, Copy)]
@@ -275,13 +277,14 @@ impl Inflater {
                 flags,
             );
             consumed_total += consumed;
+            // decompress writes to the end of the window, then the
+            // next call starts at 0.
             let end = self.position + written;
-            if end <= WINDOW_SIZE {
-                rows.push(&self.window[self.position..end], image, on_row)?;
-            } else {
-                rows.push(&self.window[self.position..], image, on_row)?;
-                rows.push(&self.window[..end - WINDOW_SIZE], image, on_row)?;
-            }
+            let output = self
+                .window
+                .get(self.position..end)
+                .context("inflate wrote past the window")?;
+            rows.push(output, image, on_row)?;
             self.position = end % WINDOW_SIZE;
             match status {
                 TINFLStatus::Done => self.is_done = true,

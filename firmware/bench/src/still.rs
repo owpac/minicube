@@ -164,6 +164,7 @@ pub fn png(bench: &mut Bench, url: &str, source: Source, count: usize) -> Result
         Source::Memory => {
             let download =
                 download::to_memory(url, MAX_IMAGE_SIZE, png_stream::MEMORY, &mut probe)?;
+            memory::ensure_free(png_stream::MEMORY, png_stream::LARGEST_BLOCK)?;
             // A first decode checks the file before the measures.
             let header = show_png(Cursor::new(&download.data), &mut strip, None, &mut probe)?;
             let decode_times = timed(count, &mut probe, |probe| {
@@ -187,7 +188,7 @@ pub fn png(bench: &mut Bench, url: &str, source: Source, count: usize) -> Result
             let _ = writeln!(text, "Decode and display: {}", summary(&show_times, "ms"));
         }
         Source::Stream => {
-            memory::ensure_free(png_stream::MEMORY)?;
+            memory::ensure_free(png_stream::MEMORY, png_stream::LARGEST_BLOCK)?;
             let screen = bench.screen()?;
             screen.clear()?;
             let mut totals = Vec::with_capacity(count);

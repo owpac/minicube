@@ -89,7 +89,7 @@ mise exec -- uv run --project tools minicube-tools info work/firmware/minicube-r
 
 `firmware build` takes the name of a package: `minicube-rescue`, `minicube` or `minicube-bench`. The OTA image is `work/firmware/<package>.bin`. The build output (`work/firmware/target/`) and the image contain the Wi-Fi password: do not publish them.
 
-`info` shows the same project name (`libespidf`) and the same version for the 2 packages. Use the SHA-256 to identify an image.
+`info` shows the same project name (`libespidf`) and the same version for all the packages. Use the SHA-256 to identify an image.
 
 To run another cargo command, use `rust run`. It runs the command in `firmware/`, with the Rust environment:
 
@@ -225,7 +225,7 @@ Each test is a `GET` endpoint that gives its results as text. `<url>` is the URL
 | `GET /bench/mjpeg?url=<url>&source=<memory\|stream>&loops=<1-10>` | MJPEG frames for each second |
 | `POST /wifi?confirm=yes&power-save=<none\|min\|max>` | Sets the power save mode of Wi-Fi |
 
-A test that needs more RAM than the free RAM answers 500 and does nothing. A second request during a test answers 503.
+Each test checks the free RAM first. If the RAM is not sufficient, the test answers 500. The HTTP server answers one request at a time: during a test, the other requests wait. If a test does not complete in 240 s, the endpoint answers 504, and the test continues. A new test during this time answers 503.
 
 ## Local files
 

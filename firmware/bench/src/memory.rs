@@ -110,29 +110,41 @@ impl Probe {
 /// Internal RAM that a test keeps free for Wi-Fi and lwIP.
 pub const INTERNAL_RESERVE: usize = 48 * 1024;
 
+/// With a PSRAM, malloc puts a block of more than this size in the
+/// PSRAM (CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL).
+const ALWAYS_INTERNAL_SIZE: usize = 16 * 1024;
+
 /// Gives an error if the free RAM is less than `size` bytes plus the
-/// reserve for Wi-Fi and lwIP. A decoder that does not get its memory
-/// stops the firmware: the check comes first.
-pub fn ensure_free(size: usize) -> Result<()> {
-    let free = Heap::internal().free + Heap::psram().free;
+/// reserve for Wi-Fi and lwIP, or if no free block has
+/// `largest_block` bytes. Some allocations of a decoder stop the
+/// firmware if they fail: this check comes first.
+pub fn ensure_free(size: usize, largest_block: usize) -> Result<()> {
+    let internal = Heap::internal();
+    let psram = Heap::psram();
+    let free = internal.free + psram.free;
     ensure!(
-        free >= size + INTERNAL_RESERVE,
-        "the test needs {size} bytes of RAM and keeps {INTERNAL_RESERVE} bytes free, \
-         but only {free} bytes are free"
+        free >= size + INTERNAL_RESERVE && internal.free >= INTERNAL_RESERVE,
+        "the test needs {size} bytes of RAM and keeps {INTERNAL_RESERVE} bytes of internal \
+         RAM free, but only {free} bytes are free ({} bytes of internal RAM)",
+        internal.free
+    );
+    let largest = internal.largest_block.max(psram.largest_block);
+    ensure!(
+        largest >= largest_block,
+        "the test needs a free block of {largest_block} bytes, but the largest free block \
+         has {largest} bytes"
     );
     Ok(())
 }
 
 /// True if a block of `size` bytes can stay in RAM for a test, and
-/// leaves `reserve` bytes of internal RAM for Wi-Fi and the network.
-///
-/// With a PSRAM, malloc puts a block of more than 16 KiB in the PSRAM.
+/// leaves `reserve` bytes of internal RAM for Wi-Fi and the decoder.
 pub fn can_hold(size: usize, reserve: usize) -> bool {
-    let psram = Heap::psram();
-    if psram.largest_block >= size {
-        return true;
-    }
     let internal = Heap::internal();
+    let is_in_psram = size > ALWAYS_INTERNAL_SIZE && Heap::psram().largest_block >= size;
+    if is_in_psram {
+        return internal.free >= reserve;
+    }
     internal.largest_block >= size && internal.free.saturating_sub(size) >= reserve
 }
 

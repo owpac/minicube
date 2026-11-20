@@ -35,6 +35,8 @@ const MAX_FRAMES: usize = 2000;
 /// RAM of the GIF decoder: LZW tables (24 KiB), input buffer (8 KiB),
 /// strips of indexes and pixels (11.5 KiB), and a margin.
 const GIF_MEMORY: usize = 56 * 1024;
+/// Largest block of the GIF decoder: the LZW table of 4096 links.
+const GIF_LARGEST_BLOCK: usize = 16 * 1024;
 const JPEG_START: [u8; 2] = [0xFF, 0xD8];
 const JPEG_END: [u8; 2] = [0xFF, 0xD9];
 
@@ -207,6 +209,7 @@ pub fn gif(bench: &mut Bench, url: &str, source: Source, loops: usize) -> Result
     match source {
         Source::Memory => {
             let download = download::to_memory(url, MAX_ANIMATION_SIZE, GIF_MEMORY, &mut probe)?;
+            memory::ensure_free(GIF_MEMORY, GIF_LARGEST_BLOCK)?;
             text.push_str("Source: memory\n");
             text.push_str(&download.line());
             let mut decode = Pass::default();
@@ -239,7 +242,7 @@ pub fn gif(bench: &mut Bench, url: &str, source: Source, loops: usize) -> Result
             text.push_str(&show.line("Decode and display"));
         }
         Source::Stream => {
-            memory::ensure_free(GIF_MEMORY)?;
+            memory::ensure_free(GIF_MEMORY, GIF_LARGEST_BLOCK)?;
             let screen = bench.screen()?;
             screen.clear()?;
             let start = Instant::now();
@@ -376,7 +379,7 @@ pub fn mjpeg(bench: &mut Bench, url: &str, source: Source, loops: usize) -> Resu
         Source::Stream => {
             let mut frame = memory::buffer(MAX_FRAME_SIZE, 0u8)?;
             // The frame buffer is in RAM now: keep the reserve for Wi-Fi.
-            memory::ensure_free(0)?;
+            memory::ensure_free(0, 0)?;
             let screen = bench.screen()?;
             screen.clear()?;
             probe.sample();
@@ -415,6 +418,11 @@ pub fn mjpeg(bench: &mut Bench, url: &str, source: Source, loops: usize) -> Resu
             }
             let total = start.elapsed();
             ensure!(show.frames > 0, "the stream has no JPEG image");
+            stream.ensure_complete()?;
+            ensure!(
+                filled == 0,
+                "the stream ends with {filled} bytes that are not a complete JPEG image"
+            );
             text.push_str("Source: stream (decode during the download)\n");
             // The test reads the network between the frames.
             text.push_str(&stream_lines(

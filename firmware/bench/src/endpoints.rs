@@ -1,8 +1,10 @@
 //! HTTP endpoints of the tests.
 //!
 //! Each test is a `GET` endpoint that gives its results as text. The
-//! worker thread runs one test at a time: a second request during a
-//! test gets the status 503.
+//! HTTP server has one task: during a test, the other requests wait.
+//! If a test does not complete in the time limit, the endpoint answers
+//! 504 and the test continues in the worker thread. A new test during
+//! this time gets the status 503.
 
 use std::ops::RangeInclusive;
 
