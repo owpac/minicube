@@ -59,3 +59,33 @@ destination = ".tools/downloads"
 [[groups.soc.files]]
 path = "esp32.peripherals.ld"
 sha256 = "c75057d9819dd6cd43fadecd3df7166012e24b817a969df10d1d7d609161e0ff"
+
+# The 3 groups that follow give the Rust tools of the firmware. The
+# binaries are for macOS on Apple silicon (aarch64-apple-darwin).
+
+[groups.rustup]
+description = "rustup-init 1.29.3, the installer of rustup"
+base_url = "https://static.rust-lang.org/rustup/archive/1.29.3/aarch64-apple-darwin/"
+destination = ".tools/downloads"
+
+[[groups.rustup.files]]
+path = "rustup-init"
+sha256 = "63752a1919a3a4793173ec70f8f212621a7ce38ba6a246095984482f4de20f9f"
+
+[groups.espup]
+description = "espup 0.19.0, the installer of the Rust toolchain for Xtensa"
+base_url = "https://github.com/esp-rs/espup/releases/download/v0.19.0/"
+destination = ".tools/downloads"
+
+[[groups.espup.files]]
+path = "espup-aarch64-apple-darwin"
+sha256 = "e18e722774b5fa2e8de73753ffe14370a621af7366ad5bdb73d7c42054fa2cdd"
+
+[groups.ldproxy]
+description = "ldproxy 0.3.2, the linker proxy of esp-idf-sys"
+base_url = "https://github.com/esp-rs/embuild/releases/download/ldproxy-v0.3.2/"
+destination = ".tools/downloads"
+
+[[groups.ldproxy.files]]
+path = "ldproxy-aarch64-apple-darwin.zip"
+sha256 = "f6e1e706deda35be4a13f4a8b091ee20421efc71d57c1de5d8eb0c0be7800422"
