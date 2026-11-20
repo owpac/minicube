@@ -14,8 +14,9 @@ esp-idf-svc.workspace = true
 gif = { version = "0.13", default-features = false, features = ["std"] }
 log.workspace = true
 minicube-device.workspace = true
+# Inflate for the PNG decoder of png_stream.rs.
+miniz_oxide = { version = "0.8", default-features = false }
 mipidsi = "0.10.0"
-png = "0.17"
 
 [build-dependencies]
 embuild.workspace = true

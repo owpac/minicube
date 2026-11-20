@@ -1,24 +1,30 @@
 //! Still images: decode and display of a JPEG image and a PNG image.
 //!
-//! The test downloads the file into RAM first. Then it measures the
-//! decoder alone, and the decoder with the display.
+//! With the source `memory`, the test downloads the file into RAM
+//! first. Then it measures the decoder alone, and the decoder with the
+//! display. With the source `stream` (PNG only), the test decodes the
+//! file during the download.
 
 use std::fmt::Write as _;
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 use std::time::Instant;
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 use embedded_graphics_core::pixelcolor::{Rgb565, RgbColor};
 
-use crate::download;
+use crate::animation::Source;
+use crate::download::{self, Stream};
 use crate::memory::{self, Probe};
 use crate::panel::{HEIGHT, STRIP_PIXELS, STRIP_ROWS, Screen, WIDTH, rgb565};
+use crate::png_stream::{self, Header};
 use crate::stats::{milliseconds, summary};
 use crate::tjpgd::{self, ImageInfo, POOL_WORDS};
 use crate::worker::{Bench, let_idle_tasks_run};
 
 /// Size limit of a still image file.
 const MAX_IMAGE_SIZE: usize = 512 * 1024;
+/// RAM of the JPEG decoder and of its strip of pixels.
+pub const JPEG_MEMORY: usize = 12 * 1024;
 
 /// Decodes a JPEG image from RAM. With a screen, sends the pixels to
 /// the display in strips of one MCU row. Without a screen, the decoder
@@ -66,82 +72,35 @@ pub fn show_jpeg(
     })
 }
 
-/// Size and format of a PNG image.
-pub struct PngInfo {
-    pub width: u16,
-    pub height: u16,
-    pub format: String,
-}
-
-/// Decodes a PNG image from RAM, row after row. With a screen, sends
-/// the pixels to the display in strips of 16 rows. The alpha channel
-/// stays out: the test images have no transparency.
+/// Decodes a PNG image, row after row. With a screen, sends the pixels
+/// to the display in strips of 16 rows.
 pub fn show_png(
-    data: &[u8],
+    reader: impl Read,
     strip: &mut [Rgb565],
     mut screen: Option<&mut Screen>,
     probe: &mut Probe,
-) -> Result<PngInfo> {
-    let mut decoder = png::Decoder::new(Cursor::new(data));
-    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-    let mut reader = decoder.read_info()?;
-    let header = reader.info();
-    let format = format!(
-        "{:?}, {} bits, interlaced {}",
-        header.color_type, header.bit_depth as u8, header.interlaced
-    );
-    let (width, height, is_interlaced) = (header.width, header.height, header.interlaced);
-    ensure!(
-        width <= u32::from(WIDTH) && height <= u32::from(HEIGHT),
-        "the image is {width} x {height} pixels: the limit is {WIDTH} x {HEIGHT}"
-    );
-    ensure!(
-        !is_interlaced,
-        "this test does not support interlaced PNG images"
-    );
-    let width = u16::try_from(width)?;
-    let height = u16::try_from(height)?;
-    let channels = match reader.output_color_type().0 {
-        png::ColorType::Grayscale => 1,
-        png::ColorType::GrayscaleAlpha => 2,
-        png::ColorType::Rgb => 3,
-        png::ColorType::Rgba => 4,
-        png::ColorType::Indexed => bail!("the decoder did not expand the palette"),
-    };
-    probe.sample();
-
-    let stride = usize::from(width);
-    let mut row_index: u16 = 0;
+) -> Result<Header> {
     let mut strip_rows: u16 = 0;
-    while let Some(row) = reader.next_row()? {
-        if let Some(screen) = screen.as_deref_mut() {
-            let start = usize::from(strip_rows) * stride;
-            let pixels = &mut strip[start..start + stride];
-            for (pixel, value) in pixels.iter_mut().zip(row.data().chunks_exact(channels)) {
-                *pixel = if channels < 3 {
-                    rgb565(value[0], value[0], value[0])
-                } else {
-                    rgb565(value[0], value[1], value[2])
-                };
-            }
-            strip_rows += 1;
-            if strip_rows == STRIP_ROWS || row_index + 1 == height {
-                let top = row_index + 1 - strip_rows;
-                screen.draw(0, top, width, &strip[..usize::from(strip_rows) * stride])?;
-                strip_rows = 0;
-                probe.sample();
-            }
+    png_stream::decode(reader, |image, row_index, row| {
+        let Some(screen) = screen.as_deref_mut() else {
+            return Ok(());
+        };
+        let (width, height) = (image.header.width, image.header.height);
+        ensure!(
+            width <= WIDTH && height <= HEIGHT,
+            "the image is {width} x {height} pixels: the limit is {WIDTH} x {HEIGHT}"
+        );
+        let stride = usize::from(width);
+        let start = usize::from(strip_rows) * stride;
+        image.to_rgb565(row, &mut strip[start..start + stride]);
+        strip_rows += 1;
+        if strip_rows == STRIP_ROWS || row_index + 1 == height {
+            let top = row_index + 1 - strip_rows;
+            screen.draw(0, top, width, &strip[..usize::from(strip_rows) * stride])?;
+            strip_rows = 0;
+            probe.sample();
         }
-        row_index += 1;
-    }
-    ensure!(
-        row_index == height,
-        "the image stopped after {row_index} rows"
-    );
-    Ok(PngInfo {
-        width,
-        height,
-        format,
+        Ok(())
     })
 }
 
@@ -165,7 +124,7 @@ fn timed(
 /// `GET /bench/jpeg`: decode and display of a JPEG image.
 pub fn jpeg(bench: &mut Bench, url: &str, count: usize) -> Result<String> {
     let mut probe = Probe::start();
-    let download = download::to_memory(url, MAX_IMAGE_SIZE, &mut probe)?;
+    let download = download::to_memory(url, MAX_IMAGE_SIZE, JPEG_MEMORY, &mut probe)?;
     let mut pool = memory::buffer(POOL_WORDS, 0u32)?;
     let mut strip = memory::buffer(STRIP_PIXELS, Rgb565::BLACK)?;
     probe.sample();
@@ -196,33 +155,90 @@ pub fn jpeg(bench: &mut Bench, url: &str, count: usize) -> Result<String> {
 }
 
 /// `GET /bench/png`: decode and display of a PNG image.
-pub fn png(bench: &mut Bench, url: &str, count: usize) -> Result<String> {
+pub fn png(bench: &mut Bench, url: &str, source: Source, count: usize) -> Result<String> {
     let mut probe = Probe::start();
-    let download = download::to_memory(url, MAX_IMAGE_SIZE, &mut probe)?;
     let mut strip = memory::buffer(STRIP_PIXELS, Rgb565::BLACK)?;
-    probe.sample();
-    // A first decode checks the file before the measures.
-    let info = show_png(&download.data, &mut strip, None, &mut probe)?;
-
-    let decode_times = timed(count, &mut probe, |probe| {
-        show_png(&download.data, &mut strip, None, probe).map(drop)
-    })?;
-    let screen = bench.screen()?;
-    screen.clear()?;
-    let show_times = timed(count, &mut probe, |probe| {
-        show_png(&download.data, &mut strip, Some(&mut *screen), probe).map(drop)
-    })?;
-
-    let mut text = String::from("Test: PNG (crate png 0.17)\n");
+    let mut text = String::from("Test: PNG (stream decoder, miniz_oxide 0.8, window 32 KiB)\n");
     let _ = writeln!(text, "URL: {url}");
-    text.push_str(&download.line());
-    let _ = writeln!(
-        text,
-        "Image: {} x {} pixels, {}",
-        info.width, info.height, info.format
-    );
-    let _ = writeln!(text, "Decode only: {}", summary(&decode_times, "ms"));
-    let _ = writeln!(text, "Decode and display: {}", summary(&show_times, "ms"));
+    match source {
+        Source::Memory => {
+            let download =
+                download::to_memory(url, MAX_IMAGE_SIZE, png_stream::MEMORY, &mut probe)?;
+            // A first decode checks the file before the measures.
+            let header = show_png(Cursor::new(&download.data), &mut strip, None, &mut probe)?;
+            let decode_times = timed(count, &mut probe, |probe| {
+                show_png(Cursor::new(&download.data), &mut strip, None, probe).map(drop)
+            })?;
+            let screen = bench.screen()?;
+            screen.clear()?;
+            let show_times = timed(count, &mut probe, |probe| {
+                show_png(
+                    Cursor::new(&download.data),
+                    &mut strip,
+                    Some(&mut *screen),
+                    probe,
+                )
+                .map(drop)
+            })?;
+            text.push_str("Source: memory\n");
+            text.push_str(&download.line());
+            text.push_str(&header_line(&header));
+            let _ = writeln!(text, "Decode only: {}", summary(&decode_times, "ms"));
+            let _ = writeln!(text, "Decode and display: {}", summary(&show_times, "ms"));
+        }
+        Source::Stream => {
+            memory::ensure_free(png_stream::MEMORY)?;
+            let screen = bench.screen()?;
+            screen.clear()?;
+            let mut totals = Vec::with_capacity(count);
+            let mut waits = Vec::with_capacity(count);
+            let mut work = Vec::with_capacity(count);
+            let mut bytes = 0;
+            let mut header = None;
+            for _ in 0..count {
+                let start = Instant::now();
+                let mut stream = Stream::new(download::get(url)?);
+                header = Some(show_png(
+                    &mut stream,
+                    &mut strip,
+                    Some(&mut *screen),
+                    &mut probe,
+                )?);
+                let total = start.elapsed();
+                totals.push(milliseconds(total));
+                waits.push(milliseconds(stream.wait));
+                work.push(milliseconds(total.saturating_sub(stream.wait)));
+                bytes = stream.bytes;
+                probe.sample();
+                let_idle_tasks_run();
+            }
+            text.push_str("Source: stream (decode during the download)\n");
+            let _ = writeln!(text, "File: {bytes} bytes read");
+            if let Some(header) = &header {
+                text.push_str(&header_line(header));
+            }
+            let _ = writeln!(
+                text,
+                "Total (request, download, decode, display): {}",
+                summary(&totals, "ms")
+            );
+            let _ = writeln!(text, "Wait for the network: {}", summary(&waits, "ms"));
+            let _ = writeln!(
+                text,
+                "Decode and display (total less wait): {}",
+                summary(&work, "ms")
+            );
+        }
+    }
     text.push_str(&probe.report());
     Ok(text)
+}
+
+fn header_line(header: &Header) -> String {
+    format!(
+        "Image: {} x {} pixels, {}\n",
+        header.width,
+        header.height,
+        header.text()
+    )
 }

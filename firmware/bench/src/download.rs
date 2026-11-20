@@ -11,7 +11,7 @@ use anyhow::{Context, Result, ensure};
 use esp_idf_svc::http::Method;
 use esp_idf_svc::http::client::{Configuration, EspHttpConnection};
 
-use crate::memory::{self, Probe};
+use crate::memory::{self, INTERNAL_RESERVE, Probe};
 use crate::stats::{milliseconds, summary};
 use crate::worker::let_idle_tasks_run;
 
@@ -21,9 +21,6 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 const CLIENT_BUFFER_SIZE: usize = 1024;
 /// Size of each read from the HTTP client.
 pub const READ_SIZE: usize = 4096;
-/// Internal RAM that a test keeps free for Wi-Fi and lwIP when it
-/// keeps a file in RAM.
-pub const INTERNAL_RESERVE: usize = 48 * 1024;
 
 /// Response of a `GET` request, before the body.
 pub struct Response {
@@ -110,7 +107,15 @@ impl Download {
 
 /// Downloads a file into RAM: PSRAM if the device has a PSRAM and the
 /// file is larger than 16 KiB, internal RAM if not.
-pub fn to_memory(url: &str, max_size: usize, probe: &mut Probe) -> Result<Download> {
+///
+/// `decoder_memory` is the RAM that the decoder needs after the
+/// download. The function keeps it free, with the reserve for Wi-Fi.
+pub fn to_memory(
+    url: &str,
+    max_size: usize,
+    decoder_memory: usize,
+    probe: &mut Probe,
+) -> Result<Download> {
     let start = Instant::now();
     let mut response = get(url)?;
     let length = response
@@ -121,8 +126,9 @@ pub fn to_memory(url: &str, max_size: usize, probe: &mut Probe) -> Result<Downlo
         "the file has {length} bytes, the limit is {max_size} bytes"
     );
     ensure!(
-        memory::can_hold(length, INTERNAL_RESERVE),
-        "the file has {length} bytes: the free RAM is not sufficient"
+        memory::can_hold(length, INTERNAL_RESERVE + decoder_memory),
+        "the file has {length} bytes: the free RAM is not sufficient for the file \
+         and the decoder ({decoder_memory} bytes)"
     );
     let mut data = Vec::new();
     data.try_reserve_exact(length)?;

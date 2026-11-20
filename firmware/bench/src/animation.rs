@@ -22,7 +22,7 @@ use crate::download::{self, Download, Stream};
 use crate::memory::{self, Probe};
 use crate::panel::{HEIGHT, STRIP_PIXELS, STRIP_ROWS, Screen, WIDTH, rgb565};
 use crate::stats::{milliseconds, rate, summary};
-use crate::still::show_jpeg;
+use crate::still::{JPEG_MEMORY, show_jpeg};
 use crate::tjpgd::POOL_WORDS;
 use crate::worker::{Bench, let_idle_tasks_run};
 
@@ -32,6 +32,9 @@ const MAX_ANIMATION_SIZE: usize = 4 * 1024 * 1024;
 const MAX_FRAME_SIZE: usize = 64 * 1024;
 /// Limit of the number of frames in one test.
 const MAX_FRAMES: usize = 2000;
+/// RAM of the GIF decoder: LZW tables (24 KiB), input buffer (8 KiB),
+/// strips of indexes and pixels (11.5 KiB), and a margin.
+const GIF_MEMORY: usize = 56 * 1024;
 const JPEG_START: [u8; 2] = [0xFF, 0xD8];
 const JPEG_END: [u8; 2] = [0xFF, 0xD9];
 
@@ -203,7 +206,7 @@ pub fn gif(bench: &mut Bench, url: &str, source: Source, loops: usize) -> Result
     let _ = writeln!(text, "URL: {url}");
     match source {
         Source::Memory => {
-            let download = download::to_memory(url, MAX_ANIMATION_SIZE, &mut probe)?;
+            let download = download::to_memory(url, MAX_ANIMATION_SIZE, GIF_MEMORY, &mut probe)?;
             text.push_str("Source: memory\n");
             text.push_str(&download.line());
             let mut decode = Pass::default();
@@ -236,6 +239,7 @@ pub fn gif(bench: &mut Bench, url: &str, source: Source, loops: usize) -> Result
             text.push_str(&show.line("Decode and display"));
         }
         Source::Stream => {
+            memory::ensure_free(GIF_MEMORY)?;
             let screen = bench.screen()?;
             screen.clear()?;
             let start = Instant::now();
@@ -320,7 +324,7 @@ pub fn mjpeg(bench: &mut Bench, url: &str, source: Source, loops: usize) -> Resu
     let _ = writeln!(text, "URL: {url}");
     match source {
         Source::Memory => {
-            let download = download::to_memory(url, MAX_ANIMATION_SIZE, &mut probe)?;
+            let download = download::to_memory(url, MAX_ANIMATION_SIZE, JPEG_MEMORY, &mut probe)?;
             let ranges = jpeg_ranges(&download)?;
             probe.sample();
             // A first decode checks the file before the measures.
@@ -371,6 +375,8 @@ pub fn mjpeg(bench: &mut Bench, url: &str, source: Source, loops: usize) -> Resu
         }
         Source::Stream => {
             let mut frame = memory::buffer(MAX_FRAME_SIZE, 0u8)?;
+            // The frame buffer is in RAM now: keep the reserve for Wi-Fi.
+            memory::ensure_free(0)?;
             let screen = bench.screen()?;
             screen.clear()?;
             probe.sample();

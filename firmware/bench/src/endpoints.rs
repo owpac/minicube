@@ -85,11 +85,14 @@ fn jpeg_job(uri: &str) -> Result<Job, String> {
     Ok(Box::new(move |bench| still::jpeg(bench, &url, count)))
 }
 
-/// `GET /bench/png?url=<url>&count=<1-50>`
+/// `GET /bench/png?url=<url>&source=<memory|stream>&count=<1-50>`
 fn png_job(uri: &str) -> Result<Job, String> {
     let url = file_url(uri)?;
+    let source = source(uri)?;
     let count = number(uri, "count", 10, 1..=50)?;
-    Ok(Box::new(move |bench| still::png(bench, &url, count)))
+    Ok(Box::new(move |bench| {
+        still::png(bench, &url, source, count)
+    }))
 }
 
 /// `GET /bench/gif?url=<url>&source=<memory|stream>&loops=<1-10>`

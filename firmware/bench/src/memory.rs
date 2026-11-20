@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use esp_idf_svc::sys;
 
 /// Free heap of one type of memory, in bytes.
@@ -105,6 +105,22 @@ impl Probe {
         }
         text
     }
+}
+
+/// Internal RAM that a test keeps free for Wi-Fi and lwIP.
+pub const INTERNAL_RESERVE: usize = 48 * 1024;
+
+/// Gives an error if the free RAM is less than `size` bytes plus the
+/// reserve for Wi-Fi and lwIP. A decoder that does not get its memory
+/// stops the firmware: the check comes first.
+pub fn ensure_free(size: usize) -> Result<()> {
+    let free = Heap::internal().free + Heap::psram().free;
+    ensure!(
+        free >= size + INTERNAL_RESERVE,
+        "the test needs {size} bytes of RAM and keeps {INTERNAL_RESERVE} bytes free, \
+         but only {free} bytes are free"
+    );
+    Ok(())
 }
 
 /// True if a block of `size` bytes can stay in RAM for a test, and

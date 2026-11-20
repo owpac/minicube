@@ -28,8 +28,11 @@ ffmpeg_quiet -i "$source_folder/zebra-512.png" \
 # MCUs of 8 x 8 pixels.
 ffmpeg_quiet -i "$bench/photo-240.png" -q:v 3 -pix_fmt yuvj420p \
     "$bench/photo-240.jpg"
-ffmpeg_quiet -i "$bench/photo-240.png" -q:v 3 -pix_fmt yuvj444p \
-    "$bench/photo-240-444.jpg"
+# ffmpeg writes 4:4:4 with the sampling factor 1x2 for each component.
+# TJpgDec R0.01 refuses it. Pillow writes the factor 1x1.
+mise exec -- uv run --no-project --with pillow==12.0.0 python -c \
+    "import sys; from PIL import Image; Image.open(sys.argv[1]).save(sys.argv[2], quality=90, subsampling=0)" \
+    "$bench/photo-240.png" "$bench/photo-240-444.jpg"
 
 # Dashboard: flat colors and text, as a server like larapaper makes
 # for a TRMNL device.
@@ -72,5 +75,14 @@ ffmpeg_quiet -f lavfi -i "testsrc2=size=240x240:rate=15:duration=3" \
 # MJPEG: baseline JPEG images one after the other.
 ffmpeg_quiet -i "$source_folder/zebra-512.png" -vf "$zoom" \
     -pix_fmt yuvj420p -q:v 5 -f mjpeg "$bench/zoom-240.mjpeg"
+
+# Short files for the tests from RAM. The device has no PSRAM: a file
+# in RAM must leave the memory of the decoder and 48 KiB for Wi-Fi.
+ffmpeg_quiet -f lavfi -i "testsrc2=size=240x240:rate=15:duration=3" \
+    -frames:v 4 \
+    -filter_complex "[0]split[a][b];[a]palettegen=stats_mode=full[p];[b][p]paletteuse=dither=none:diff_mode=none:new=0" \
+    -gifflags -offsetting-transdiff -loop 0 "$bench/flat-240-short.gif"
+ffmpeg_quiet -i "$source_folder/zebra-512.png" -vf "$zoom" -frames:v 5 \
+    -pix_fmt yuvj420p -q:v 5 -f mjpeg "$bench/zoom-240-short.mjpeg"
 
 ls -l "$bench"
