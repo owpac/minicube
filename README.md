@@ -10,9 +10,10 @@ GeekMagic publishes only binaries of its firmware ([GeekMagicClock/Cube-Max](htt
    - [hardware.md](docs/hardware.md): pins, display, backlight, touch pad.
    - [monitor-protocol.md](docs/monitor-protocol.md): protocol of the Monitor application (AIDA64).
 2. Done: the [rescue firmware](#rescue-firmware), a small Rust firmware that reads the full flash of the device over Wi-Fi. On 2026-11-20, it read the full flash 2 times, then the rollback started the official firmware again.
-3. Done: the [minicube firmware](#minicube-firmware), a first Rust firmware that shows text on the display. On 2026-11-20, the test on the device confirmed the display, the backlight and the touch pad.
+3. Done: a first minicube firmware that shows text on the display. On 2026-11-20, the test on the device confirmed the display, the backlight and the touch pad.
 4. Done: the [bench firmware](#bench-firmware) measured the limits of the device ([performance.md](docs/performance.md)): no PSRAM, 149 KiB of free RAM, a download speed of approximately 400 KiB/s, and the decode times of JPEG, PNG, GIF and MJPEG.
-5. Next: select the path of the content server ([features.md](docs/features.md)). [performance.md](docs/performance.md) recommends still PNG images, as a TRMNL device.
+5. Done: the owner selected path A: still PNG images from a larapaper server, as a TRMNL device ([larapaper.md](docs/larapaper.md)).
+6. In progress: the [minicube firmware](#minicube-firmware) 0.2.0, a TRMNL client of larapaper with a clock screen ([minicube-firmware.md](docs/minicube-firmware.md)). On 2026-11-20, the tests on the device were correct. A test of 1 day comes before the validation.
 
 ## Folders
 
@@ -20,7 +21,7 @@ GeekMagic publishes only binaries of its firmware ([GeekMagicClock/Cube-Max](htt
 |--------|----------|--------|
 | `docs/` | Results of the study | yes |
 | `tools/` | `minicube-tools`, the Python tools of the study | yes |
-| `firmware/` | Rust workspace of the firmware: `minicube`, `rescue`, `bench`, and their shared library `device` | yes |
+| `firmware/` | Rust workspace of the firmware: `minicube`, `rescue`, `bench`, their shared library `device`, and `logic` (code of minicube without ESP-IDF, with tests on the computer) | yes |
 | `downloads.toml` | Files to download, with their SHA-256 | yes |
 | `work/` | GeekMagic files, flash dumps, Ghidra projects, decompiled code, firmware build output | no |
 | `.tools/` | Ghidra, Gradle, Rust, ESP-IDF, caches, ROM files, temporary files | no (except `.tools/tmp/.gitkeep`) |
@@ -57,7 +58,7 @@ mise exec -- uv run --project tools minicube-tools info work/vendor/FW_Cube-Max_
 
 The rescue firmware is a small Rust application (`firmware/rescue/`, `esp-idf-svc`). You install it with the page `/update` of the official firmware. It gives an HTTP server to read the full flash, and to go back to the official firmware.
 
-The [minicube firmware](#minicube-firmware) uses the same toolchain, the same build command and the same safety rules. The 2 firmwares share the library `firmware/device/` (Wi-Fi, HTTP server, OTA, report, flash endpoints) and the ESP-IDF configuration `firmware/sdkconfig.defaults`.
+The [minicube firmware](#minicube-firmware) and the [bench firmware](#bench-firmware) use the same toolchain and the same build command. The 3 firmwares share the library `firmware/device/` (Wi-Fi, HTTP server, OTA, report, flash endpoints, PNG decoder) and the ESP-IDF configuration `firmware/sdkconfig.defaults`. The rescue and bench firmwares obey the [safety rules](#safety) of this section. The minicube firmware has its own rules: it writes its NVS namespace and marks itself as valid ([minicube-firmware.md](docs/minicube-firmware.md)).
 
 ### Rust toolchain
 
@@ -134,69 +135,22 @@ curl -X POST --data-binary @work/vendor/FW_Cube-Max_V3.3.45EN.bin 'http://<addre
 
 ## minicube firmware
 
-The minicube firmware (`firmware/minicube/`) is the first version of the new firmware. It starts the display, the backlight and the touch pad, and shows their state. Its purpose is to confirm the hardware facts of [docs/hardware.md](docs/hardware.md) on the device.
+The minicube firmware (`firmware/minicube/`, version 0.2.0) is the permanent firmware of the device. It gets 240 x 240 PNG images from larapaper with the TRMNL BYOS protocol (HTTPS), and it shows a clock. [minicube-firmware.md](docs/minicube-firmware.md) gives the behavior, the settings, the endpoints, the validation, the safe mode and the tests on the device.
 
 ```sh
+mise exec -- uv run --project tools minicube-tools rust run -- cargo test -p minicube-logic --target aarch64-apple-darwin
 mise exec -- uv run --project tools minicube-tools firmware build minicube
-mise exec -- uv run --project tools minicube-tools info work/firmware/minicube.bin
+curl -sS -o /dev/null -w '%{http_code}\n' -F "firmware=@work/firmware/minicube.bin" http://<address>/update
 ```
 
-Install `work/firmware/minicube.bin` with the page `/update` of the official firmware, as the rescue firmware.
+The build writes the Wi-Fi network of the device into the image, as for the rescue firmware. At the first start, the firmware copies this network to its NVS namespace.
 
-### Screen
+Important points:
 
-The screen shows this text, and updates the changed lines 4 times each second:
-
-- The title `minicube` in yellow, then the firmware version.
-- The Wi-Fi state (`Wi-Fi station`, `AP minicube-rescue` or `Wi-Fi not connected`) and the IP address.
-- The raw value of the touch pad and its baseline.
-- `Touched yes` or `Touched no`, and the number of touches.
-- The backlight level and its polarity.
-- The mirror and the color inversion of the display.
-- 3 rectangles with the letters `R`, `G` and `B`. The correct colors are red, green and blue, on a black background.
-
-Do not touch the top of the case during the first seconds after the Wi-Fi connection. The firmware then reads the baseline of the touch pad. A touch is a filtered value that is less than 80 % of the baseline.
-
-### Endpoints
-
-The firmware has all the [endpoints of the rescue firmware](#behavior). `GET /` also gives the state of the display, the backlight, the touch pad and the Wi-Fi connection. If one of these parts does not start, `GET /` gives the error, and the HTTP server continues.
-
-| Endpoint | Result |
-|----------|--------|
-| `POST /backlight?confirm=yes&level=<0-255>&inverted=<0\|1>` | Sets the brightness (0 is off, 255 is the maximum) and the polarity of the PWM. `inverted` is optional |
-| `POST /display?confirm=yes&mirror=<0\|1>&invert=<0\|1>` | Sets the horizontal mirror and the color inversion, then draws the screen again. The 2 parameters are optional |
-
-The settings stay until the device restarts. The default values are constants in `firmware/minicube/src/backlight.rs` and `firmware/minicube/src/screen.rs`.
-
-### Backlight polarity
-
-The default is the level 255 with an inverted polarity (the backlight is on when the GPIO is low). The test on the device of 2026-11-20 confirmed this polarity. To do the test again, set a low level, then a high level:
-
-```sh
-curl -X POST 'http://<address>/backlight?confirm=yes&level=20&inverted=1'
-curl -X POST 'http://<address>/backlight?confirm=yes&level=240&inverted=1'
-```
-
-- If the screen is dark at the level 20 and bright at the level 240, the polarity is inverted.
-- If the screen is bright at the level 20 and dark at the level 240, the polarity is normal. Use `inverted=0`.
-
-### Display settings
-
-The defaults are the horizontal mirror on, the color inversion off and the RGB order. The test on the device of 2026-11-20 confirmed them. If the text is mirrored, or if the colors of the 3 rectangles are not correct, change the settings:
-
-```sh
-curl -X POST 'http://<address>/display?confirm=yes&mirror=0'
-curl -X POST 'http://<address>/display?confirm=yes&invert=0'
-```
-
-If red and blue are exchanged with the 2 values of `invert`, the color order is not correct. Change the constant `COLOR_ORDER` in `screen.rs`, then build the image again.
-
-### Return to the official firmware
-
-- `curl -X POST 'http://<address>/reboot?confirm=yes'`, or a power cycle: the bootloader rolls back to the official firmware.
-- `curl -X POST 'http://<address>/boot-official?confirm=yes'` selects the partition of the official firmware, then restarts.
-
-The firmware obeys the [safety rules](#safety) of the rescue firmware. A panic or a fatal error also restarts the device, thus the official firmware starts again.
+- After an installation, the firmware is "pending verify": a restart or a power cut starts the previous firmware. Send `POST /validate?confirm=yes` only after a test of 1 day or more.
+- After the validation, the bootloader does not go back to the official firmware. After 3 abnormal restarts in a row, the firmware starts in a safe mode with only Wi-Fi and `/ota`.
+- The first update with `/ota` of minicube writes the partition of the official firmware.
+- The endpoints have no token yet. Use the firmware only on a network that you trust.
 
 ## Bench firmware
 
@@ -236,7 +190,7 @@ Each tool of the project keeps its files in the repository:
 - uv keeps its cache in `.tools/uv-cache/` (variable `UV_CACHE_DIR` of `mise.toml`).
 - rustup and cargo keep their files in `.tools/rustup/` and `.tools/cargo/`. ESP-IDF keeps its files in `.tools/espressif/`, and pip keeps its cache in `.tools/pip-cache/`.
 - A tool that writes in the home folder writes in `.tools/home/` (variable `HOME` of the Rust commands).
-- cargo writes the build output of the firmware in `work/firmware/target/`. The bench firmware has its own ESP-IDF settings, thus its build output goes to `work/firmware/target-minicube-bench/`.
+- cargo writes the build output of the firmware in `work/firmware/target/`. The minicube and bench firmwares have their own ESP-IDF settings, thus their build output goes to `work/firmware/target-minicube/` and `work/firmware/target-minicube-bench/`.
 - The temporary files go to `.tools/tmp/` (variable `TMPDIR` of `mise.toml`).
 
 To remove all the local files, remove `.tools/` and `work/`, then run `mise prune` to remove Java 25 if no other project uses it.

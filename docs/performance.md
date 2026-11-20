@@ -26,6 +26,8 @@ The thresholds and the decision rule were written before the measures:
 
 B1 is an estimate near the threshold, but the result does not depend on it: B2 and B3 do not pass, with a large difference. A faster network also cannot change the result. From RAM, without the network, MJPEG plays at 10.0 frames/s only (B2), and a 2 MB GIF cannot stay in RAM (B3).
 
+The minicube firmware 0.2.0 confirmed path A with HTTPS on the device: during the download and the decode of an image, the smallest free internal RAM was 51.1 KiB ([minicube-firmware.md](minicube-firmware.md#measurements-on-the-device)).
+
 Small animations with flat colors are possible: a 240 x 240 GIF of this type plays at 18.0 frames/s from RAM and at 13.5 frames/s from the stream. Thus a later version of path A can add short flat animations. The decision rule does not use this result.
 
 ## Results
