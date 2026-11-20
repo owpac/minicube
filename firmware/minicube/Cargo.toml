@@ -1,0 +1,19 @@
+[package]
+name = "minicube"
+description = "Firmware for the GeekMagic Cube-Max"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+embedded-graphics = "0.8.2"
+esp-idf-svc.workspace = true
+log.workspace = true
+minicube-device.workspace = true
+mipidsi = "0.10.0"
+profont = "0.7.0"
+
+[build-dependencies]
+embuild.workspace = true
