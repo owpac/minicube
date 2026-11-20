@@ -1,0 +1,126 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "minicube-tools"
+version = "0.1.0"
+description = "Tools to study the firmware of the GeekMagic Cube-Max"
+requires-python = ">=3.14,<3.15"
+license = "MIT"
+authors = [{ name = "owpac" }]
+dependencies = [
+    "esptool==5.6.0",
+    # Same version as the PyGhidra package of Ghidra 12.2.
+    "pyghidra==3.2.0",
+    "pyelftools==0.33",
+]
+
+[project.scripts]
+minicube-tools = "minicube_tools.__main__:main"
+
+[tool.uv]
+python-downloads = "never"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/minicube_tools"]
+
+# Configuration of the python:standards skill (owpac/prompts,
+# references/tooling.md).
+
+[tool.ruff]
+line-length = 79  # PEP 8
+target-version = "py314"
+
+[tool.ruff.lint]
+preview = true
+explicit-preview-rules = true  # Enable only the preview rules of the list.
+select = [
+  "E", "W",   # pycodestyle: PEP 8
+  "F",        # Pyflakes: unused names, undefined names
+  "I",        # isort: order of the imports (PEP 8)
+  "N",        # pep8-naming: snake_case, CapWords
+  "D",        # pydocstyle: PEP 257, Google convention below
+  "UP",       # pyupgrade: modern syntax, f-strings (UP031, UP032)
+  "ANN",      # type annotations, no Any (ANN401)
+  "A",        # no hidden built-in names
+  "B",        # bugbear: mutable default values (B006)
+  "BLE",      # no blind except
+  "C4",       # comprehensions
+  "C90",      # complexity of the functions
+  "DTZ",      # datetimes with a time zone
+  "ERA",      # no old code in comments
+  "FBT",      # no positional boolean parameters
+  "G",        # logging: no f-string in a logger call (G004)
+  "LOG",      # logging
+  "PERF",     # performance
+  "PL",       # Pylint: magic values, too many arguments
+  "PT",       # pytest style, no unittest assertions
+  "PTH",      # pathlib, no os.path
+  "RET",      # return statements
+  "RUF",      # Ruff rules
+  "S",        # security (bandit)
+  "SIM",      # simplifications
+  "T20",      # no print
+  "TID",      # banned APIs, no relative imports
+  "TRY",      # exceptions
+  "PLW1514",  # open() without an encoding (preview rule)
+]
+ignore = [
+  "TRY003",   # The skill puts the incorrect value in the error message.
+  "TRY400",   # logger.error is correct for an expected error.
+  # The tools run external commands (unzip, gradlew) with a list of
+  # arguments and without a shell.
+  "S603",     # subprocess call without a shell
+  "S607",     # program name without a full path
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = [
+  "S101",     # pytest uses assert
+  "PLR2004",  # literal expected values in tests
+  "D100",     # no docstring for a test module
+  "D104",     # no docstring for tests/__init__.py
+  "D103",     # no docstring for a test function: its name tells the behavior
+]
+# The CLI prints its output.
+"src/minicube_tools/__main__.py" = ["T201"]
+# Ghidra objects come from Java through JPype, without Python types.
+# The Java API takes positional booleans.
+"src/minicube_tools/ghidra_*.py" = ["ANN401", "FBT003"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.pycodestyle]
+max-doc-length = 72  # PEP 8 limit for docstrings and comments
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"unittest.TestCase".msg = "Use pytest test functions and fixtures."
+
+[tool.mypy]
+strict = true
+warn_unreachable = true
+mypy_path = "src"
+
+# These packages have no type hints. The Java packages (ghidra, java)
+# exist only after the start of the JVM.
+[[tool.mypy.overrides]]
+module = ["esptool.*", "elftools.*", "jpype.*", "ghidra.*", "java.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--strict-markers", "--strict-config", "-ra"]
+xfail_strict = true
+filterwarnings = ["error"]
+
+[dependency-groups]
+dev = [
+    "mypy>=2.4.0",
+    "pytest>=9.1.1",
+    "ruff>=0.17.0",
+]
