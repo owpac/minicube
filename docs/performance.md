@@ -13,16 +13,18 @@ The measures help to select one of the 2 paths of the content server (see [featu
 
 | Id | Condition | Measure | Result |
 |----|-----------|---------|--------|
-| A1 | The download of a 240 x 240 PNG image of 120 KB takes less than 2 s. | 118 KB photo: 361 ms of network wait, 587 ms in total with the decode and the display (median of 7) | pass |
+| A1 | The download of a 240 x 240 PNG image of 120 KB takes less than 2 s. | 118 KB photo: 361 ms of network wait, 587 ms in total with the decode and the display (median of 7). One run of 7 took 2.2 s. | pass |
 | A2 | The decode and the display of a 240 x 240 PNG image take less than 1 s. | Dashboard: 81 ms. Photo: 222 ms or less. | pass |
-| B1 | A 240 x 240 GIF with full photo frames plays at 10 frames/s or more (decode and display, file in RAM). | The 2.2 MB file cannot stay in RAM. Without the network wait, the decode and the display take 111 ms for each frame (9.0 frames/s). | fail |
+| B1 | A 240 x 240 GIF with full photo frames plays at 10 frames/s or more (decode and display, file in RAM). | Not measurable: the 2.2 MB file cannot stay in RAM. Estimate from the stream test: without the network wait, 111 ms for each frame (9.0 frames/s). | fail (estimate) |
 | B2 | A 240 x 240 MJPEG stream plays at 15 frames/s or more over Wi-Fi, end to end. | 5.9 frames/s (6.2 without Wi-Fi power save). From RAM: 10.0 frames/s. | fail |
 | B3 | The device keeps a GIF of 2 MB in RAM, or plays it from the stream at 10 frames/s or more. | Largest free block: 108 KiB. From the stream: 4.4 frames/s. | fail |
 
-The thresholds and the decision rule were written before the measures (commit "Write the decision thresholds before the measures"):
+The thresholds and the decision rule were written before the measures:
 
 - If B1, B2 and B3 pass, the recommendation is B. Path B also shows the still images of path A.
 - If one of B1, B2 or B3 does not pass, the recommendation is A.
+
+B1 is an estimate near the threshold, but the result does not depend on it: B2 and B3 fail clearly. A faster network also cannot change the result. From RAM, without the network, MJPEG plays at 10.0 frames/s only (B2), and a 2 MB GIF cannot stay in RAM (B3).
 
 Small animations with flat colors are possible: a 240 x 240 GIF of this type plays at 18.0 frames/s from RAM and at 13.5 frames/s from the stream. Thus a later version of path A can add short flat animations. The decision rule does not use this result.
 
@@ -83,7 +85,7 @@ The ROM decoder refuses the 4:4:4 JPEG of ffmpeg (`JDR_FMT3`). ffmpeg writes the
 
 The bench decodes PNG as a stream: inflate (miniz_oxide 0.8) with a window of 32 KiB, and 2 rows. The decoder uses approximately 49 KiB.
 
-The crate png 0.17 is not usable without PSRAM. For a 240 x 240 RGB image (173 KB of raw data), it asks for one block of 128 KiB or more. In the first install, this allocation failed and the bench firmware stopped.
+The crate png 0.17 is not usable without PSRAM. For a 240 x 240 RGB image (173 KB of raw data), its code asks for one block of 128 KiB or more. In the first install, the bench firmware stopped during the first PNG test. The device has no serial log, thus this allocation failure is the probable cause, from the code.
 
 | File | Size | Source | Decode only | Decode and display | Total |
 |------|------|--------|-------------|--------------------|-------|
@@ -137,9 +139,9 @@ In the stream test, the bench reads the network between the frames. The network 
 
 ## Limits of path B
 
-These estimates are not measured. They give the maximum that a better firmware can get on this device.
+These estimates are not measured. They use the measured decoders: the ROM JPEG decoder, gif 0.13 and miniz_oxide. A faster JPEG decoder (compiled, not in ROM) is not measured.
 
-- MJPEG: the ROM decoder alone gives 19.7 frames/s. Thus B2 (15 frames/s) needs a firmware where the display and the network work during the decode (DMA and the second core). Such a firmware is much more complex.
+- MJPEG: the ROM decoder alone gives 19.7 frames/s (50.7 ms). With the SPI floor of the display (23.0 ms), one frame after the other takes 73.7 ms: 13.6 frames/s, less than B2 (15 frames/s), also with a perfect display path. Thus B2 needs a firmware where the display and the network work during the decode (DMA and the second core). Such a firmware is much more complex.
 - Photo GIF: a 240 x 240 photo frame has approximately 48 KiB. At 10 frames/s, the download needs 478 KiB/s, and the measured speed is 405 KiB/s. Also, without PSRAM, the device must download the file again for each loop.
 - A larger TCP window can decrease the network time, but it needs more internal RAM. The device has only 149 KiB free.
 - The next SPI clock after 40 MHz is 80 MHz. This is more than the write clock of the ST7789 datasheet (62.5 MHz). This is not tested.
@@ -156,7 +158,8 @@ Build settings of the bench only (`firmware/bench/sdkconfig.defaults`):
 - `CONFIG_ESP32_REV_MIN_3=y`: no PSRAM cache workaround (the chip is v3.1).
 - `CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y`: the official firmware also runs at 240 MHz. The ESP-IDF default is 160 MHz.
 - The Wi-Fi and lwIP settings stay at the ESP-IDF defaults, as in the minicube firmware.
-- The bench and its decoders (gif, weezl, miniz_oxide, adler2) use `opt-level = 3`. The minicube and rescue firmwares do not change.
+- The bench and its decoders (gif, weezl, miniz_oxide 0.8.9) use `opt-level = 3`. The minicube and rescue firmwares do not change.
+- The measures used a build where adler2 and the std copy of miniz_oxide also had `opt-level = 3`. This build changed the std of the other firmwares. Thus the final `Cargo.toml` does not have these 2 overrides. adler2 does the checksum of the PNG data: the difference is probably a few milliseconds for each PNG image.
 
 The build command gives the bench its own ESP-IDF settings and its own target folder (`work/firmware/target-minicube-bench/`). The generated `sdkconfig` of the build had `CONFIG_SPIRAM=y` and 240 MHz. `GET /` of the bench shows that the build has the PSRAM support, then the result of the PSRAM search.
 
@@ -199,14 +202,23 @@ device=http://<device address>
 files=http://<Mac address>:8000
 curl "$device/bench/display?count=30"
 curl "$device/bench/download?url=$files/random-1m.bin&count=7&read=4096"
-curl -X POST "$device/wifi?confirm=yes&power-save=none"
+curl "$device/bench/download?url=$files/random-1m.bin&count=7&read=16384"
 curl "$device/bench/jpeg?url=$files/photo-240.jpg&count=10"
+curl "$device/bench/jpeg?url=$files/photo-240-444.jpg&count=10"
 curl "$device/bench/png?url=$files/dashboard-240.png&source=memory&count=10"
+curl "$device/bench/png?url=$files/dashboard-240.png&source=stream&count=7"
 curl "$device/bench/png?url=$files/photo-240.png&source=stream&count=7"
 curl "$device/bench/gif?url=$files/flat-240-short.gif&source=memory&loops=5"
+curl "$device/bench/gif?url=$files/flat-240.gif&source=stream"
 curl "$device/bench/gif?url=$files/zoom-240.gif&source=stream"
 curl "$device/bench/mjpeg?url=$files/zoom-240-short.mjpeg&source=memory&loops=4"
 curl "$device/bench/mjpeg?url=$files/zoom-240.mjpeg&source=stream"
+# Variants without Wi-Fi power save. The other tests use "min".
+curl -X POST "$device/wifi?confirm=yes&power-save=none"
+curl "$device/bench/download?url=$files/random-1m.bin&count=7&read=4096"
+curl "$device/bench/mjpeg?url=$files/zoom-240.mjpeg&source=stream"
+curl "$device/bench/gif?url=$files/zoom-240.gif&source=stream"
+curl -X POST "$device/wifi?confirm=yes&power-save=min"
 ```
 
 The URL of a test file must not contain `&`: the device does not decode the query.
@@ -215,5 +227,5 @@ The URL of a test file must not contain `&`: the device does not decode the quer
 
 The bench firmware was installed 2 times:
 
-1. The first install gave the display, download and JPEG results. Then the PNG test with the crate png 0.17 stopped the firmware (allocation failure), and the bootloader started the official firmware again.
+1. The first install gave the display, download and JPEG results. Then the firmware stopped during the PNG test with the crate png 0.17 (probable cause: allocation failure), and the bootloader started the official firmware again.
 2. The second install has the stream PNG decoder. Before this install, a test on the Mac compared the decoder with Pillow on 16 PNG types (bit depths 1 to 16, palette, gray, alpha, the 5 filter types, an odd size): the pixels were identical. This install gave the PNG, GIF and MJPEG results.

@@ -3,9 +3,10 @@
 //!
 //! The crate png 0.17 keeps up to 160 KiB of inflated data in one
 //! block. The device has no PSRAM, and its largest free block is
-//! 108 KiB: on 2026-11-20, the allocation failed and the bench firmware
-//! stopped. This decoder reads the file as a stream. Thus the file also
-//! does not need to be in RAM.
+//! 108 KiB. On 2026-11-20, the bench firmware stopped during its first
+//! PNG test: this allocation failure is the probable cause. This
+//! decoder reads the file as a stream. Thus the file also does not need
+//! to be in RAM.
 //!
 //! Limits: no interlace. The decoder does not examine the CRC of the
 //! chunks. miniz_oxide examines the Adler-32 of the zlib stream.
