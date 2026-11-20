@@ -1,0 +1,25 @@
+# ESP-IDF configuration of the rescue firmware (ESP32).
+
+# Flash settings of the image header of the official firmware.
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+CONFIG_PARTITION_TABLE_OFFSET=0x8000
+
+# Version in the application description. Keep it equal to the version
+# of Cargo.toml.
+CONFIG_APP_PROJECT_VER_FROM_CONFIG=y
+CONFIG_APP_PROJECT_VER="0.1.0"
+
+# The main function of a Rust program needs more than the default stack.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=12288
+
+# The firmware does not write the NVS partition of the official
+# firmware: no Wi-Fi settings and no PHY calibration data in NVS.
+CONFIG_ESP_WIFI_NVS_ENABLED=n
+CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE=n
+
+# The firmware stays in the OTA state "pending verify". With the
+# rollback option, esp_ota_begin refuses to run in this state. Thus the
+# option stays off: the endpoint /ota can write the other partition.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=n

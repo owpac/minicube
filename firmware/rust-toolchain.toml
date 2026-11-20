@@ -1,0 +1,4 @@
+# `minicube-tools rust install` installs this toolchain with espup.
+# The file tools/src/minicube_tools/rust_setup.py gives its version.
+[toolchain]
+channel = "esp"

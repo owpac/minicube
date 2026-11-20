@@ -1,0 +1,98 @@
+//! HTTP server on port 80.
+
+use anyhow::Result;
+use esp_idf_svc::http::Method;
+use esp_idf_svc::http::server::{Configuration, EspHttpConnection, EspHttpServer, Request};
+use esp_idf_svc::io::Write;
+
+use crate::{flash, ota, system};
+
+/// The handlers format text and call the OTA functions of ESP-IDF.
+const STACK_SIZE: usize = 12 * 1024;
+const CONFIRMATION_HELP: &str = "Add ?confirm=yes to the URL to do this action.\n";
+
+type HttpRequest<'a, 'b> = Request<&'a mut EspHttpConnection<'b>>;
+
+pub fn start() -> Result<EspHttpServer<'static>> {
+    let mut server = EspHttpServer::new(&Configuration {
+        stack_size: STACK_SIZE,
+        ..Default::default()
+    })?;
+    server.fn_handler("/", Method::Get, |request| {
+        send_text(request, 200, &system::report())
+    })?;
+    server.fn_handler("/boot-official", Method::Post, |request| {
+        confirmed(request, boot_official)
+    })?;
+    server.fn_handler("/ota", Method::Post, |request| confirmed(request, install))?;
+    server.fn_handler("/reboot", Method::Post, |request| {
+        confirmed(request, reboot)
+    })?;
+    flash::register(&server)?;
+    Ok(server)
+}
+
+/// Value of a parameter in the query string of a URI.
+///
+/// The function does not decode percent sequences: the parameters of
+/// this server are numbers and the word `yes`.
+pub fn query_value<'a>(uri: &'a str, name: &str) -> Option<&'a str> {
+    let (_, query) = uri.split_once('?')?;
+    query
+        .split('&')
+        .filter_map(|parameter| parameter.split_once('='))
+        .find_map(|(key, value)| (key == name).then_some(value))
+}
+
+fn send_text(request: HttpRequest, status: u16, text: &str) -> Result<()> {
+    let headers = [("Content-Type", "text/plain; charset=utf-8")];
+    request
+        .into_response(status, None, &headers)?
+        .write_all(text.as_bytes())?;
+    Ok(())
+}
+
+/// Runs an action only if the URI has `confirm=yes`. If not, answers
+/// 400 and does nothing.
+fn confirmed(request: HttpRequest, action: fn(HttpRequest) -> Result<()>) -> Result<()> {
+    if query_value(request.uri(), "confirm") == Some("yes") {
+        action(request)
+    } else {
+        send_text(request, 400, CONFIRMATION_HELP)
+    }
+}
+
+/// Answers with the result of an action that changes the boot
+/// partition. If the action was correct, asks for a restart.
+fn send_boot_result(request: HttpRequest, result: Result<String>) -> Result<()> {
+    match result {
+        Ok(label) => {
+            let text = format!("Boot partition: {label}. The device restarts.\n");
+            send_text(request, 200, &text)?;
+            system::request_restart();
+            Ok(())
+        }
+        Err(error) => send_text(request, 500, &format!("Error: {error:#}\n")),
+    }
+}
+
+fn boot_official(request: HttpRequest) -> Result<()> {
+    send_boot_result(request, ota::select_other_app())
+}
+
+fn install(mut request: HttpRequest) -> Result<()> {
+    let length = request
+        .header("Content-Length")
+        .and_then(|value| value.parse::<usize>().ok());
+    let Some(length) = length else {
+        return send_text(request, 411, "A Content-Length header is necessary.\n");
+    };
+    let result = ota::install(length, |buffer| Ok(request.read(buffer)?));
+    send_boot_result(request, result)
+}
+
+fn reboot(request: HttpRequest) -> Result<()> {
+    send_text(request, 200, "The device restarts.\n")?;
+    system::request_restart();
+    Ok(())
+}

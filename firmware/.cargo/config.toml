@@ -1,0 +1,21 @@
+[build]
+target = "xtensa-esp32-espidf"
+# The build output contains the Wi-Fi password of the device. Thus it
+# goes to work/, as the other secret files.
+target-dir = "../work/firmware/target"
+
+[target.xtensa-esp32-espidf]
+linker = "ldproxy"
+rustflags = ["--cfg", "espidf_time64"]
+
+[unstable]
+build-std = ["std", "panic_abort"]
+
+[env]
+MCU = "esp32"
+# Default version of esp-idf-sys 0.38.1.
+ESP_IDF_VERSION = "v5.5.5"
+# `relative = true` makes an absolute path from the folder firmware/.
+# With a relative path, esp-idf-sys looks in the parent folder of the
+# target folder, and ignores a missing file without a message.
+ESP_IDF_SDKCONFIG_DEFAULTS = { value = "rescue/sdkconfig.defaults", relative = true }

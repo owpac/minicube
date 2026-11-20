@@ -1,0 +1,15 @@
+[workspace]
+resolver = "3"
+members = ["rescue"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+publish = false
+
+[profile.release]
+opt-level = "s"
+
+[profile.dev]
+# The debug build is too large for an OTA partition without this.
+opt-level = "z"
