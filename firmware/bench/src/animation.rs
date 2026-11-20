@@ -148,8 +148,8 @@ fn play_gif(
             .or(global_palette.as_deref())
             .context("a frame has no palette")?;
         let mut colors = [Rgb565::BLACK; 256];
-        for (color, rgb) in colors.iter_mut().zip(palette.chunks_exact(3)) {
-            *color = rgb565(rgb[0], rgb[1], rgb[2]);
+        for (color, [red, green, blue]) in colors.iter_mut().zip(palette.as_chunks::<3>().0) {
+            *color = rgb565(*red, *green, *blue);
         }
 
         let mut row = 0;
@@ -279,16 +279,19 @@ fn stream_lines(stream: &Stream, show: &Pass, total: Duration, frames: &str) -> 
 }
 
 /// Position of the next JPEG image in `data`, from its start marker to
-/// the end of its end marker.
-fn next_jpeg(data: &[u8], from: usize) -> Option<Range<usize>> {
+/// the end of its end marker. The search for the start marker starts
+/// at `from`. The search for the end marker starts at `end_from` or
+/// after the start marker.
+fn next_jpeg(data: &[u8], from: usize, end_from: usize) -> Option<Range<usize>> {
     let start = from
         + data
             .get(from..)?
             .windows(2)
             .position(|pair| pair == JPEG_START)?;
-    let end = start
-        + 2
-        + data[start + 2..]
+    let end_search = end_from.max(start + 2);
+    let end = end_search
+        + data
+            .get(end_search..)?
             .windows(2)
             .position(|pair| pair == JPEG_END)?
         + 2;
@@ -298,7 +301,7 @@ fn next_jpeg(data: &[u8], from: usize) -> Option<Range<usize>> {
 fn jpeg_ranges(download: &Download) -> Result<Vec<Range<usize>>> {
     let mut ranges = Vec::new();
     let mut position = 0;
-    while let Some(range) = next_jpeg(&download.data, position) {
+    while let Some(range) = next_jpeg(&download.data, position, position) {
         position = range.end;
         ranges.try_reserve(1)?;
         ranges.push(range);
@@ -378,7 +381,7 @@ pub fn mjpeg(bench: &mut Bench, url: &str, source: Source, loops: usize) -> Resu
             let mut scan_from = 0;
             loop {
                 let frame_start = Instant::now();
-                if let Some(range) = next_jpeg(&frame[..filled], scan_from) {
+                if let Some(range) = next_jpeg(&frame[..filled], 0, scan_from) {
                     show_jpeg(
                         &frame[range.clone()],
                         &mut pool,

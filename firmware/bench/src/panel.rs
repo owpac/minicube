@@ -89,7 +89,7 @@ impl Screen {
         ensure!(width > 0, "the width is 0");
         let width_pixels = usize::from(width);
         ensure!(
-            pixels.len() % width_pixels == 0,
+            pixels.len().is_multiple_of(width_pixels),
             "{} pixels do not make full rows of {width} pixels",
             pixels.len()
         );

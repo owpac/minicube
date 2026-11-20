@@ -53,8 +53,8 @@ pub fn show_jpeg(
             let pixels = strip
                 .get_mut(start..start + usize::from(block.width))
                 .ok_or_else(|| anyhow::anyhow!("a block is out of the strip"))?;
-            for (pixel, rgb) in pixels.iter_mut().zip(row.chunks_exact(3)) {
-                *pixel = rgb565(rgb[0], rgb[1], rgb[2]);
+            for (pixel, [red, green, blue]) in pixels.iter_mut().zip(row.as_chunks::<3>().0) {
+                *pixel = rgb565(*red, *green, *blue);
             }
         }
         // The last block of an MCU row completes the strip.
