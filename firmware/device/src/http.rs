@@ -5,21 +5,31 @@ use esp_idf_svc::http::Method;
 use esp_idf_svc::http::server::{Configuration, EspHttpConnection, EspHttpServer, Request};
 use esp_idf_svc::io::Write;
 
+use crate::system::App;
 use crate::{flash, ota, system};
 
 /// The handlers format text and call the OTA functions of ESP-IDF.
 const STACK_SIZE: usize = 12 * 1024;
 const CONFIRMATION_HELP: &str = "Add ?confirm=yes to the URL to do this action.\n";
 
-type HttpRequest<'a, 'b> = Request<&'a mut EspHttpConnection<'b>>;
+pub type HttpRequest<'a, 'b> = Request<&'a mut EspHttpConnection<'b>>;
 
-pub fn start() -> Result<EspHttpServer<'static>> {
+/// Starts the server with the endpoints that all the applications have:
+/// `/`, `/partitions.bin`, `/flash`, `/boot-official`, `/ota` and
+/// `/reboot`.
+///
+/// `details` gives the text that the application adds to the report of
+/// `GET /`. The application can add its own endpoints to the server.
+pub fn start(
+    app: App,
+    details: impl Fn() -> String + Send + 'static,
+) -> Result<EspHttpServer<'static>> {
     let mut server = EspHttpServer::new(&Configuration {
         stack_size: STACK_SIZE,
         ..Default::default()
     })?;
-    server.fn_handler("/", Method::Get, |request| {
-        send_text(request, 200, &system::report())
+    server.fn_handler("/", Method::Get, move |request| {
+        send_text(request, 200, &(system::report(app) + &details()))
     })?;
     server.fn_handler("/boot-official", Method::Post, |request| {
         confirmed(request, boot_official)
@@ -44,7 +54,8 @@ pub fn query_value<'a>(uri: &'a str, name: &str) -> Option<&'a str> {
         .find_map(|(key, value)| (key == name).then_some(value))
 }
 
-fn send_text(request: HttpRequest, status: u16, text: &str) -> Result<()> {
+/// Answers with a plain text body.
+pub fn send_text(request: HttpRequest, status: u16, text: &str) -> Result<()> {
     let headers = [("Content-Type", "text/plain; charset=utf-8")];
     request
         .into_response(status, None, &headers)?
@@ -54,7 +65,10 @@ fn send_text(request: HttpRequest, status: u16, text: &str) -> Result<()> {
 
 /// Runs an action only if the URI has `confirm=yes`. If not, answers
 /// 400 and does nothing.
-fn confirmed(request: HttpRequest, action: fn(HttpRequest) -> Result<()>) -> Result<()> {
+pub fn confirmed(
+    request: HttpRequest,
+    action: impl FnOnce(HttpRequest) -> Result<()>,
+) -> Result<()> {
     if query_value(request.uri(), "confirm") == Some("yes") {
         action(request)
     } else {

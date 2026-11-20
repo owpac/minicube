@@ -24,8 +24,13 @@ use esp_idf_svc::hal::peripherals::Peripherals;
 use esp_idf_svc::log::EspLogger;
 use log::{error, info};
 use minicube_device::network::Network;
+use minicube_device::system::App;
 use minicube_device::{http, system};
 
+const APP: App = App {
+    name: env!("CARGO_PKG_NAME"),
+    version: env!("CARGO_PKG_VERSION"),
+};
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 /// Time for the HTTP server to send its last response.
 const RESTART_DELAY: Duration = Duration::from_secs(1);
@@ -34,7 +39,7 @@ fn main() {
     esp_idf_svc::sys::link_patches();
     // The ESP-IDF console is UART0.
     EspLogger::initialize_default();
-    info!("minicube-rescue {} starts", system::VERSION);
+    info!("{} {} starts", APP.name, APP.version);
 
     // A fatal error also restarts the device: the bootloader can then
     // start the previous application.
@@ -49,7 +54,7 @@ fn run() -> Result<()> {
     let peripherals = Peripherals::take()?;
     let event_loop = EspSystemEventLoop::take()?;
     let mut network = Network::start(peripherals.modem, event_loop)?;
-    let _server = http::start()?;
+    let _server = http::start(APP, String::new)?;
 
     while !system::is_restart_requested() {
         thread::sleep(POLL_INTERVAL);

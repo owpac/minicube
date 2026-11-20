@@ -6,7 +6,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use esp_idf_svc::sys::{self, EspError, esp};
 
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Name and version of the application that uses this crate.
+#[derive(Clone, Copy)]
+pub struct App {
+    pub name: &'static str,
+    pub version: &'static str,
+}
 
 /// A record of the partition table. ESP-IDF keeps each record in
 /// memory until the device restarts.
@@ -251,7 +256,7 @@ fn partition_lines(partition: Partition) -> Vec<String> {
 }
 
 /// Plain text report for `GET /`.
-pub fn report() -> String {
+pub fn report(app: App) -> String {
     // SAFETY: the functions have no precondition. ESP-IDF gives a
     // static C string for its version.
     let (idf_version, flash_encryption, free_heap) = unsafe {
@@ -263,7 +268,7 @@ pub fn report() -> String {
     };
     let running = running_partition();
     let mut lines = vec![
-        format!("minicube-rescue {VERSION}"),
+        format!("{} {}", app.name, app.version),
         format!("ESP-IDF: {idf_version}"),
         format!("Chip: {}", chip()),
         format!("MAC: {}", or_error(mac_address())),

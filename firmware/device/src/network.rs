@@ -1,5 +1,6 @@
 //! Wi-Fi: station first, then an access point if the station fails.
 
+use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
@@ -24,6 +25,14 @@ const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10);
 const RECONNECT_INTERVAL: Duration = Duration::from_secs(10);
 
 type Wifi = BlockingWifi<EspWifi<'static>>;
+
+/// State of the Wi-Fi connection, with the address of the device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Link {
+    Station(Ipv4Addr),
+    AccessPoint(Ipv4Addr),
+    Down,
+}
 
 pub struct Network {
     wifi: Wifi,
@@ -58,6 +67,20 @@ impl Network {
             is_station,
             last_attempt: Instant::now(),
         })
+    }
+
+    pub fn link(&self) -> Link {
+        let wifi = self.wifi.wifi();
+        let (netif, is_up) = if self.is_station {
+            (wifi.sta_netif(), self.wifi.is_up())
+        } else {
+            (wifi.ap_netif(), self.wifi.is_started())
+        };
+        match (is_up, netif.get_ip_info()) {
+            (Ok(true), Ok(info)) if self.is_station => Link::Station(info.ip),
+            (Ok(true), Ok(info)) => Link::AccessPoint(info.ip),
+            _ => Link::Down,
+        }
     }
 
     /// Asks the station to connect again after a lost connection.
