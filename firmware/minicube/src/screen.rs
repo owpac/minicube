@@ -25,15 +25,16 @@ use profont::PROFONT_24_POINT;
 
 use crate::state::{DisplaySettings, State, on_off};
 
-/// Settings of the official firmware (MADCTL `0x48`, command `0x21`).
-/// They are not confirmed on the device. If the text is mirrored or
-/// the colors are incorrect, change them here, or use `POST /display`
-/// to do a test without a new image.
+/// Settings from the test on the device (2026-11-20). The text is
+/// correct with the horizontal mirror. With the BGR order and the color
+/// inversion, the colors were negative, and red and blue were swapped.
+/// Thus the mipidsi driver needs the RGB order without the inversion.
+/// Use `POST /display` to do a test without a new image.
 pub const DEFAULT_SETTINGS: DisplaySettings = DisplaySettings {
     is_mirrored: true,
-    is_inverted: true,
+    is_inverted: false,
 };
-const COLOR_ORDER: ColorOrder = ColorOrder::Bgr;
+const COLOR_ORDER: ColorOrder = ColorOrder::Rgb;
 
 const WIDTH: u16 = 240;
 const HEIGHT: u16 = 240;

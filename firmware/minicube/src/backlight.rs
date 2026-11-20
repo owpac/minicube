@@ -10,11 +10,11 @@ use esp_idf_svc::hal::units::Hertz;
 
 use crate::state::BacklightSettings;
 
-/// The polarity is not confirmed on the device. The official firmware
-/// probably uses an inverted PWM. The level 160 gives light with the 2
-/// polarities. Use `POST /backlight` to do a test of other values.
+/// The test on the device (2026-11-20) confirmed the inverted polarity:
+/// the backlight is on when the GPIO is low. The level 255 gives the
+/// maximum light. Use `POST /backlight` to do a test of other values.
 pub const DEFAULT_SETTINGS: BacklightSettings = BacklightSettings {
-    level: 160,
+    level: 255,
     is_inverted: true,
 };
 

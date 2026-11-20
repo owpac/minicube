@@ -169,7 +169,7 @@ The settings stay until the device restarts. The default values are constants in
 
 ### Backlight polarity
 
-The default is the level 160 with an inverted polarity (the backlight is on when the GPIO is low). The polarity is not confirmed. To find it, set a low level, then a high level:
+The default is the level 255 with an inverted polarity (the backlight is on when the GPIO is low). The test on the device of 2026-11-20 confirmed this polarity. To do the test again, set a low level, then a high level:
 
 ```sh
 curl -X POST 'http://<address>/backlight?confirm=yes&level=20&inverted=1'
@@ -181,7 +181,7 @@ curl -X POST 'http://<address>/backlight?confirm=yes&level=240&inverted=1'
 
 ### Display settings
 
-If the text is mirrored, or if the colors of the 3 rectangles are not correct, change the settings:
+The defaults are the horizontal mirror on, the color inversion off and the RGB order. The test on the device of 2026-11-20 confirmed them. If the text is mirrored, or if the colors of the 3 rectangles are not correct, change the settings:
 
 ```sh
 curl -X POST 'http://<address>/display?confirm=yes&mirror=0'
