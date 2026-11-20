@@ -65,13 +65,13 @@ mise exec -- uv run --project tools minicube-tools fetch rustup espup ldproxy
 mise exec -- uv run --project tools minicube-tools rust install
 ```
 
-`rust install` installs these tools in `.tools/` (approximately 0.9 GB):
+`rust install` installs these tools in `.tools/` (approximately 1 GB):
 
 - rustup 1.29.3, with `RUSTUP_HOME=.tools/rustup` and `CARGO_HOME=.tools/cargo`.
 - The Rust toolchain `esp` 1.100.0.0 for Xtensa and its LLVM, with espup 0.19.0.
 - ldproxy 0.3.2.
 
-The first build downloads ESP-IDF v5.5.5 and its tools into `.tools/espressif/` (approximately 2 GB, 10 minutes). The file `firmware/.cargo/config.toml` gives the ESP-IDF version. The file `firmware/Cargo.lock` gives the version of each crate (`esp-idf-svc` 0.53.0).
+The first build downloads ESP-IDF v5.5.5 and its tools into `.tools/espressif/` (approximately 4.3 GB, 10 minutes). You can remove `.tools/espressif/dist/` (0.5 GB of downloaded archives) after the first build. The file `firmware/.cargo/config.toml` gives the ESP-IDF version. The file `firmware/Cargo.lock` gives the version of each crate (`esp-idf-svc` 0.53.0).
 
 Each Rust command runs with `HOME=.tools/home`. Thus rustup, espup, cargo and ESP-IDF write nothing in your home folder. They do not use the Rust that is installed on the computer.
 
