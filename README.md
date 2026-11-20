@@ -10,8 +10,9 @@ GeekMagic publishes only binaries of its firmware ([GeekMagicClock/Cube-Max](htt
    - [hardware.md](docs/hardware.md): pins, display, backlight, touch pad.
    - [monitor-protocol.md](docs/monitor-protocol.md): protocol of the Monitor application (AIDA64).
 2. Done: the [rescue firmware](#rescue-firmware), a small Rust firmware that reads the full flash of the device over Wi-Fi. On 2026-11-20, it read the full flash 2 times, then the rollback started the official firmware again.
-3. Built, not installed: the [minicube firmware](#minicube-firmware), a first Rust firmware that shows text on the display.
-4. Next: install the minicube firmware, then confirm the display, the backlight and the touch pad on the device.
+3. Done: the [minicube firmware](#minicube-firmware), a first Rust firmware that shows text on the display. On 2026-11-20, the test on the device confirmed the display, the backlight and the touch pad.
+4. Done: the [bench firmware](#bench-firmware) measured the limits of the device ([performance.md](docs/performance.md)): no PSRAM, 149 KiB of free RAM, a download speed of approximately 400 KiB/s, and the decode times of JPEG, PNG, GIF and MJPEG.
+5. Next: select the path of the content server ([features.md](docs/features.md)). [performance.md](docs/performance.md) recommends still PNG images, as a TRMNL device.
 
 ## Folders
 
@@ -19,7 +20,7 @@ GeekMagic publishes only binaries of its firmware ([GeekMagicClock/Cube-Max](htt
 |--------|----------|--------|
 | `docs/` | Results of the study | yes |
 | `tools/` | `minicube-tools`, the Python tools of the study | yes |
-| `firmware/` | Rust workspace of the firmware: `minicube`, `rescue`, and their shared library `device` | yes |
+| `firmware/` | Rust workspace of the firmware: `minicube`, `rescue`, `bench`, and their shared library `device` | yes |
 | `downloads.toml` | Files to download, with their SHA-256 | yes |
 | `work/` | GeekMagic files, flash dumps, Ghidra projects, decompiled code, firmware build output | no |
 | `.tools/` | Ghidra, Gradle, Rust, ESP-IDF, caches, ROM files, temporary files | no (except `.tools/tmp/.gitkeep`) |
@@ -86,7 +87,7 @@ mise exec -- uv run --project tools minicube-tools firmware build minicube-rescu
 mise exec -- uv run --project tools minicube-tools info work/firmware/minicube-rescue.bin
 ```
 
-`firmware build` takes the name of a package: `minicube-rescue` or `minicube`. The OTA image is `work/firmware/<package>.bin`. The build output (`work/firmware/target/`) and the image contain the Wi-Fi password: do not publish them.
+`firmware build` takes the name of a package: `minicube-rescue`, `minicube` or `minicube-bench`. The OTA image is `work/firmware/<package>.bin`. The build output (`work/firmware/target/`) and the image contain the Wi-Fi password: do not publish them.
 
 `info` shows the same project name (`libespidf`) and the same version for the 2 packages. Use the SHA-256 to identify an image.
 
@@ -197,6 +198,35 @@ If red and blue are exchanged with the 2 values of `invert`, the color order is 
 
 The firmware obeys the [safety rules](#safety) of the rescue firmware. A panic or a fatal error also restarts the device, thus the official firmware starts again.
 
+## Bench firmware
+
+The bench firmware (`firmware/bench/`) is a test firmware. It measures the PSRAM, the free RAM, the download speed over Wi-Fi, and the time to decode and show JPEG, PNG, GIF and MJPEG images. [performance.md](docs/performance.md) gives the method and the results.
+
+The firmware has the endpoints of the rescue firmware and the same [safety rules](#safety). Only the bench has these ESP-IDF settings (`firmware/bench/sdkconfig.defaults`): it looks for a PSRAM at startup, and the CPU runs at 240 MHz.
+
+```sh
+firmware/bench/make-test-files.sh
+mise exec -- uv run --project tools minicube-tools firmware build minicube-bench
+python3 -m http.server 8000 --bind <computer address> --directory work/bench
+```
+
+The script makes the test files in `work/bench/`. The HTTP server gives these files to the device. Serve only `work/bench/`: `work/` also contains the Wi-Fi password. Install `work/firmware/minicube-bench.bin` with the page `/update` of the official firmware.
+
+Each test is a `GET` endpoint that gives its results as text. `<url>` is the URL of a test file on the computer, without `&`.
+
+| Endpoint | Test |
+|----------|------|
+| `GET /` | Report of the rescue firmware, then CPU frequency, chip package, PSRAM, free RAM and Wi-Fi state |
+| `GET /bench/display?count=<1-200>` | Full frames from RAM to the display |
+| `GET /bench/download?url=<url>&count=<1-20>&read=<512-32768>&keep=<0\|1>` | Download speed |
+| `GET /bench/jpeg?url=<url>&count=<1-50>` | JPEG decode (ROM decoder), with and without the display |
+| `GET /bench/png?url=<url>&source=<memory\|stream>&count=<1-50>` | PNG decode, from RAM or during the download |
+| `GET /bench/gif?url=<url>&source=<memory\|stream>&loops=<1-10>` | GIF frames for each second |
+| `GET /bench/mjpeg?url=<url>&source=<memory\|stream>&loops=<1-10>` | MJPEG frames for each second |
+| `POST /wifi?confirm=yes&power-save=<none\|min\|max>` | Sets the power save mode of Wi-Fi |
+
+A test that needs more RAM than the free RAM answers 500 and does nothing. A second request during a test answers 503.
+
 ## Local files
 
 Each tool of the project keeps its files in the repository:
@@ -206,7 +236,7 @@ Each tool of the project keeps its files in the repository:
 - uv keeps its cache in `.tools/uv-cache/` (variable `UV_CACHE_DIR` of `mise.toml`).
 - rustup and cargo keep their files in `.tools/rustup/` and `.tools/cargo/`. ESP-IDF keeps its files in `.tools/espressif/`, and pip keeps its cache in `.tools/pip-cache/`.
 - A tool that writes in the home folder writes in `.tools/home/` (variable `HOME` of the Rust commands).
-- cargo writes the build output of the firmware in `work/firmware/target/`.
+- cargo writes the build output of the firmware in `work/firmware/target/`. The bench firmware has its own ESP-IDF settings, thus its build output goes to `work/firmware/target-minicube-bench/`.
 - The temporary files go to `.tools/tmp/` (variable `TMPDIR` of `mise.toml`).
 
 To remove all the local files, remove `.tools/` and `work/`, then run `mise prune` to remove Java 25 if no other project uses it.
