@@ -1002,6 +1002,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "minicube-logic"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "minicube-rescue"
 version = "0.1.0"
 dependencies = [

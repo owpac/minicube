@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["bench", "device", "minicube", "rescue"]
+members = ["bench", "device", "logic", "minicube", "rescue"]
 
 [workspace.package]
 # Keep CONFIG_APP_PROJECT_VER of sdkconfig.defaults equal to this value.

@@ -1,0 +1,248 @@
+//! Messages of the TRMNL BYOS protocol (larapaper).
+//!
+//! Sources: the API client of `trmnl-firmware` 1.8.20 and the
+//! controllers of larapaper 0.48.0. `docs/larapaper.md` gives the
+//! fields and the responses of the test of 2026-11-20.
+
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+
+/// Name of the device model in larapaper. Auto-Join selects the model
+/// with this name from the header `model-id`.
+pub const MODEL: &str = "minicube";
+pub const WIDTH: u16 = 240;
+pub const HEIGHT: u16 = 240;
+/// Limits of the time to the next `/api/display` request, in seconds.
+/// In a sleep mode, larapaper can send up to 86 400 s. The device asks
+/// again after one hour at most.
+pub const MIN_REFRESH_SECONDS: u64 = 15;
+pub const MAX_REFRESH_SECONDS: u64 = 3600;
+pub const DEFAULT_REFRESH_SECONDS: u64 = 900;
+/// Default time limit of the image download, in seconds.
+pub const DEFAULT_IMAGE_TIMEOUT_SECONDS: u64 = 30;
+pub const MAX_IMAGE_TIMEOUT_SECONDS: u64 = 120;
+
+/// Response of `GET /api/setup`.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct SetupResponse {
+    #[serde(default, deserialize_with = "number_or_text")]
+    pub status: Option<u64>,
+    pub api_key: Option<String>,
+    pub friendly_id: Option<String>,
+    pub message: Option<String>,
+}
+
+impl SetupResponse {
+    /// The API key and the friendly ID, if the response gives the 2.
+    pub fn credentials(&self) -> Option<(&str, &str)> {
+        let api_key = self.api_key.as_deref().filter(|key| !key.is_empty())?;
+        let friendly_id = self.friendly_id.as_deref().unwrap_or("");
+        Some((api_key, friendly_id))
+    }
+}
+
+/// Response of `GET /api/display`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct DisplayResponse {
+    #[serde(default, deserialize_with = "number_or_text")]
+    pub status: Option<u64>,
+    pub image_url: Option<String>,
+    pub filename: Option<String>,
+    #[serde(default, deserialize_with = "number_or_text")]
+    pub refresh_rate: Option<u64>,
+    #[serde(default)]
+    pub reset_firmware: bool,
+    #[serde(default)]
+    pub update_firmware: bool,
+    pub firmware_url: Option<String>,
+    pub special_function: Option<String>,
+    #[serde(default, deserialize_with = "number_or_text")]
+    pub image_url_timeout: Option<u64>,
+}
+
+impl DisplayResponse {
+    /// Time to the next request, in seconds, in the limits.
+    pub fn refresh_seconds(&self) -> u64 {
+        self.refresh_rate
+            .unwrap_or(DEFAULT_REFRESH_SECONDS)
+            .clamp(MIN_REFRESH_SECONDS, MAX_REFRESH_SECONDS)
+    }
+
+    /// Time limit of the image download, in seconds.
+    pub fn image_timeout_seconds(&self) -> u64 {
+        self.image_url_timeout
+            .filter(|&seconds| seconds > 0)
+            .unwrap_or(DEFAULT_IMAGE_TIMEOUT_SECONDS)
+            .min(MAX_IMAGE_TIMEOUT_SECONDS)
+    }
+
+    /// The image of the response: its URL and its name. `None` if the
+    /// response has no image.
+    pub fn image(&self) -> Option<(&str, &str)> {
+        let url = self.image_url.as_deref().filter(|url| !url.is_empty())?;
+        let name = self.filename.as_deref().filter(|name| !name.is_empty())?;
+        Some((url, name))
+    }
+
+    /// The TRMNL firmware knows the status 202 (the device is not
+    /// registered) and 500 (the device deletes its credentials).
+    /// larapaper sends only 0.
+    pub fn is_correct(&self) -> bool {
+        self.status.unwrap_or(0) == 0
+    }
+}
+
+pub fn parse_setup(body: &[u8]) -> Result<SetupResponse, String> {
+    serde_json::from_slice(body).map_err(|error| format!("setup response: {error}"))
+}
+
+pub fn parse_display(body: &[u8]) -> Result<DisplayResponse, String> {
+    serde_json::from_slice(body).map_err(|error| format!("display response: {error}"))
+}
+
+/// A number, or a text that contains a number. Another value gives
+/// `None`: the device then uses its default.
+fn number_or_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+    Ok(match Value::deserialize(deserializer)? {
+        Value::Number(number) => number.as_u64(),
+        Value::String(text) => text.trim().parse().ok(),
+        _ => None,
+    })
+}
+
+/// Text of the MAC address for the header `ID`: 6 bytes in uppercase
+/// hexadecimal, separated by `:`.
+pub fn mac_text(mac: [u8; 6]) -> String {
+    mac.map(|byte| format!("{byte:02X}")).join(":")
+}
+
+/// One entry of `POST /api/log`.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct LogEntry {
+    /// Unix time, or 0 if the device has no time.
+    pub created_at: u64,
+    pub id: u32,
+    pub message: String,
+    pub level: &'static str,
+    pub source_path: &'static str,
+    pub source_line: u32,
+    pub wifi_signal: i32,
+    pub wifi_status: &'static str,
+    pub refresh_rate: u64,
+    pub firmware_version: &'static str,
+    pub wake_reason: &'static str,
+    pub free_heap_size: u32,
+    pub max_alloc_size: u32,
+}
+
+#[derive(Serialize)]
+struct LogBody<'a> {
+    logs: &'a [LogEntry],
+}
+
+/// Body of `POST /api/log`.
+pub fn log_body(entries: &[LogEntry]) -> String {
+    // The serialization of these types has no error case.
+    serde_json::to_string(&LogBody { logs: entries }).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Response of larapaper 0.48.0 in the test of 2026-11-20, with
+    /// another image name.
+    const DISPLAY: &str = r#"{"status":0,
+        "image_url":"https:\/\/larapaper.example\/storage\/images\/generated\/0f.png",
+        "filename":"plugin-ca040f-1795170787","refresh_rate":60,
+        "reset_firmware":false,"update_firmware":false,"firmware_url":null,
+        "special_function":"sleep","maximum_compatibility":false,"image_url_timeout":30}"#;
+
+    #[test]
+    fn parses_a_display_response_of_larapaper() {
+        let response = parse_display(DISPLAY.as_bytes()).unwrap();
+        assert!(response.is_correct());
+        assert_eq!(
+            response.image(),
+            Some((
+                "https://larapaper.example/storage/images/generated/0f.png",
+                "plugin-ca040f-1795170787"
+            ))
+        );
+        assert_eq!(response.refresh_seconds(), 60);
+        assert_eq!(response.image_timeout_seconds(), 30);
+        assert!(!response.update_firmware);
+        assert_eq!(response.special_function.as_deref(), Some("sleep"));
+    }
+
+    #[test]
+    fn a_response_without_image_has_no_image() {
+        let response = parse_display(br#"{"status":0,"image_url":null,"filename":null}"#).unwrap();
+        assert_eq!(response.image(), None);
+        assert_eq!(response.refresh_seconds(), DEFAULT_REFRESH_SECONDS);
+        assert_eq!(
+            response.image_timeout_seconds(),
+            DEFAULT_IMAGE_TIMEOUT_SECONDS
+        );
+    }
+
+    #[test]
+    fn limits_the_refresh_rate_and_accepts_text_numbers() {
+        let response =
+            parse_display(br#"{"status":"0","refresh_rate":"86400","image_url_timeout":0}"#)
+                .unwrap();
+        assert!(response.is_correct());
+        assert_eq!(response.refresh_seconds(), MAX_REFRESH_SECONDS);
+        assert_eq!(
+            response.image_timeout_seconds(),
+            DEFAULT_IMAGE_TIMEOUT_SECONDS
+        );
+        let response = parse_display(br#"{"status":202,"refresh_rate":1}"#).unwrap();
+        assert!(!response.is_correct());
+        assert_eq!(response.refresh_seconds(), MIN_REFRESH_SECONDS);
+    }
+
+    #[test]
+    fn refuses_a_body_that_is_not_json() {
+        assert!(parse_display(b"<html>").is_err());
+        assert!(parse_setup(b"").is_err());
+    }
+
+    #[test]
+    fn parses_a_setup_response() {
+        let response = parse_setup(
+            br#"{"status":200,"api_key":"k","friendly_id":"ABC123","image_url":null,
+                "message":"Welcome to TRMNL BYOS"}"#,
+        )
+        .unwrap();
+        assert_eq!(response.credentials(), Some(("k", "ABC123")));
+        let response =
+            parse_setup(br#"{"status":404,"message":"MAC Address not registered"}"#).unwrap();
+        assert_eq!(response.credentials(), None);
+    }
+
+    #[test]
+    fn formats_the_mac_address_and_the_log_body() {
+        assert_eq!(
+            mac_text([0x02, 0x4d, 0x43, 0, 0, 0x01]),
+            "02:4D:43:00:00:01"
+        );
+        let entry = LogEntry {
+            created_at: 1,
+            id: 2,
+            message: "boot".to_owned(),
+            level: "info",
+            source_path: "src/main.rs",
+            source_line: 3,
+            wifi_signal: -60,
+            wifi_status: "connected",
+            refresh_rate: 60,
+            firmware_version: "0.2.0",
+            wake_reason: "powercycle",
+            free_heap_size: 100,
+            max_alloc_size: 50,
+        };
+        let body = log_body(&[entry]);
+        assert!(body.starts_with(r#"{"logs":[{"created_at":1,"id":2,"message":"boot""#));
+    }
+}
