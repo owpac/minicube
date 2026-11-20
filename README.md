@@ -9,9 +9,8 @@ GeekMagic publishes only binaries of its firmware ([GeekMagicClock/Cube-Max](htt
 1. Done: study of the official firmware, without the device. The results are in [docs/](docs/):
    - [hardware.md](docs/hardware.md): pins, display, backlight, touch pad.
    - [monitor-protocol.md](docs/monitor-protocol.md): protocol of the Monitor application (AIDA64).
-2. Built, not installed: the [rescue firmware](#rescue-firmware), a small Rust firmware that reads the full flash of the device over Wi-Fi.
-3. Next: read the full flash of the device (partition table, web pages, configuration).
-4. Next: a first Rust firmware that shows text on the display.
+2. Done: the [rescue firmware](#rescue-firmware), a small Rust firmware that reads the full flash of the device over Wi-Fi. On 2026-11-20, it read the full flash 2 times, then the rollback started the official firmware again.
+3. Next: a first Rust firmware that shows text on the display.
 
 ## Folders
 
