@@ -10,7 +10,8 @@ GeekMagic publishes only binaries of its firmware ([GeekMagicClock/Cube-Max](htt
    - [hardware.md](docs/hardware.md): pins, display, backlight, touch pad.
    - [monitor-protocol.md](docs/monitor-protocol.md): protocol of the Monitor application (AIDA64).
 2. Done: the [rescue firmware](#rescue-firmware), a small Rust firmware that reads the full flash of the device over Wi-Fi. On 2026-11-20, it read the full flash 2 times, then the rollback started the official firmware again.
-3. Next: a first Rust firmware that shows text on the display.
+3. Built, not installed: the [minicube firmware](#minicube-firmware), a first Rust firmware that shows text on the display.
+4. Next: install the minicube firmware, then confirm the display, the backlight and the touch pad on the device.
 
 ## Folders
 
@@ -18,7 +19,7 @@ GeekMagic publishes only binaries of its firmware ([GeekMagicClock/Cube-Max](htt
 |--------|----------|--------|
 | `docs/` | Results of the study | yes |
 | `tools/` | `minicube-tools`, the Python tools of the study | yes |
-| `firmware/` | Rust workspace of the firmware (package `rescue`) | yes |
+| `firmware/` | Rust workspace of the firmware: `minicube`, `rescue`, and their shared library `device` | yes |
 | `downloads.toml` | Files to download, with their SHA-256 | yes |
 | `work/` | GeekMagic files, flash dumps, Ghidra projects, decompiled code, firmware build output | no |
 | `.tools/` | Ghidra, Gradle, Rust, ESP-IDF, caches, ROM files, temporary files | no (except `.tools/tmp/.gitkeep`) |
@@ -27,7 +28,7 @@ Do not commit the files of `work/`:
 
 - The GeekMagic files have no license.
 - A flash dump contains the Wi-Fi password and the API keys of the device.
-- The build output of the rescue firmware contains the Wi-Fi password of the device.
+- The build output of the firmware contains the Wi-Fi password of the device.
 
 ## Installation
 
@@ -55,6 +56,8 @@ mise exec -- uv run --project tools minicube-tools info work/vendor/FW_Cube-Max_
 
 The rescue firmware is a small Rust application (`firmware/rescue/`, `esp-idf-svc`). You install it with the page `/update` of the official firmware. It gives an HTTP server to read the full flash, and to go back to the official firmware.
 
+The [minicube firmware](#minicube-firmware) uses the same toolchain, the same build command and the same safety rules. The 2 firmwares share the library `firmware/device/` (Wi-Fi, HTTP server, OTA, report, flash endpoints) and the ESP-IDF configuration `firmware/sdkconfig.defaults`.
+
 ### Rust toolchain
 
 The Rust tools are for macOS on Apple silicon. `downloads.toml` gives the version and the SHA-256 of each downloaded binary.
@@ -79,17 +82,19 @@ Each Rust command runs with `HOME=.tools/home`. Thus rustup, espup, cargo and ES
 Copy `/.sys/config.json` from the device to `work/device/http/.sys/config.json` first. The build reads the Wi-Fi name (key `a`) and the Wi-Fi password (key `p`) from this file, and puts them in the firmware.
 
 ```sh
-mise exec -- uv run --project tools minicube-tools rescue build
+mise exec -- uv run --project tools minicube-tools firmware build minicube-rescue
 mise exec -- uv run --project tools minicube-tools info work/firmware/minicube-rescue.bin
 ```
 
-The OTA image is `work/firmware/minicube-rescue.bin`. The build output (`work/firmware/target/`) and the image contain the Wi-Fi password: do not publish them.
+`firmware build` takes the name of a package: `minicube-rescue` or `minicube`. The OTA image is `work/firmware/<package>.bin`. The build output (`work/firmware/target/`) and the image contain the Wi-Fi password: do not publish them.
+
+`info` shows the same project name (`libespidf`) and the same version for the 2 packages. Use the SHA-256 to identify an image.
 
 To run another cargo command, use `rust run`. It runs the command in `firmware/`, with the Rust environment:
 
 ```sh
 mise exec -- uv run --project tools minicube-tools rust run -- cargo fmt --check
-mise exec -- uv run --project tools minicube-tools rust run -- cargo clippy --release -- -D warnings
+mise exec -- uv run --project tools minicube-tools rust run -- cargo clippy --release --workspace -- -D warnings
 ```
 
 ### Behavior
@@ -123,9 +128,74 @@ curl -X POST --data-binary @work/vendor/FW_Cube-Max_V3.3.45EN.bin 'http://<addre
 - The firmware writes the flash only in 2 endpoints. `/boot-official` writes the OTA data partition. `/ota` writes the other application partition and the OTA data partition.
 - `/ota` replaces the official firmware in the other partition. The new application starts in the OTA state "undefined": the bootloader does not roll it back.
 - If `/ota` stops before the end, the other partition has no correct application, and the boot partition does not change. Send the image again.
-- The firmware does not mark itself as valid, so it stays in the OTA state "pending verify". If the bootloader has the rollback option, a restart or a power cycle starts the official firmware again. Thus `/reboot` also goes back to the official firmware. The rollback option of the bootloader is probable, but not confirmed.
-- If the bootloader has no rollback option, the rescue firmware starts again after a power cycle. Use `/boot-official` to go back to the official firmware.
+- The firmware does not mark itself as valid, so it stays in the OTA state "pending verify". The bootloader has the rollback option (confirmed on the device on 2026-11-20). Thus a restart or a power cycle starts the official firmware again, and `/reboot` also goes back to the official firmware.
 - The HTTP server has no authentication, and `/flash` gives the Wi-Fi password of the device. Use the firmware only on a network that you trust.
+
+## minicube firmware
+
+The minicube firmware (`firmware/minicube/`) is the first version of the new firmware. It starts the display, the backlight and the touch pad, and shows their state. Its purpose is to confirm the hardware facts of [docs/hardware.md](docs/hardware.md) on the device.
+
+```sh
+mise exec -- uv run --project tools minicube-tools firmware build minicube
+mise exec -- uv run --project tools minicube-tools info work/firmware/minicube.bin
+```
+
+Install `work/firmware/minicube.bin` with the page `/update` of the official firmware, as the rescue firmware.
+
+### Screen
+
+The screen shows this text, and updates the changed lines 4 times each second:
+
+- The title `minicube` in yellow, then the firmware version.
+- The Wi-Fi state (`Wi-Fi station`, `AP minicube-rescue` or `Wi-Fi not connected`) and the IP address.
+- The raw value of the touch pad and its baseline.
+- `Touched yes` or `Touched no`, and the number of touches.
+- The backlight level and its polarity.
+- The mirror and the color inversion of the display.
+- 3 rectangles with the letters `R`, `G` and `B`. The correct colors are red, green and blue, on a black background.
+
+Do not touch the top of the case during the first seconds after the Wi-Fi connection. The firmware then reads the baseline of the touch pad. A touch is a filtered value that is less than 80 % of the baseline.
+
+### Endpoints
+
+The firmware has all the [endpoints of the rescue firmware](#behavior). `GET /` also gives the state of the display, the backlight, the touch pad and the Wi-Fi connection. If one of these parts does not start, `GET /` gives the error, and the HTTP server continues.
+
+| Endpoint | Result |
+|----------|--------|
+| `POST /backlight?confirm=yes&level=<0-255>&inverted=<0\|1>` | Sets the brightness (0 is off, 255 is the maximum) and the polarity of the PWM. `inverted` is optional |
+| `POST /display?confirm=yes&mirror=<0\|1>&invert=<0\|1>` | Sets the horizontal mirror and the color inversion, then draws the screen again. The 2 parameters are optional |
+
+The settings stay until the device restarts. The default values are constants in `firmware/minicube/src/backlight.rs` and `firmware/minicube/src/screen.rs`.
+
+### Backlight polarity
+
+The default is the level 160 with an inverted polarity (the backlight is on when the GPIO is low). The polarity is not confirmed. To find it, set a low level, then a high level:
+
+```sh
+curl -X POST 'http://<address>/backlight?confirm=yes&level=20&inverted=1'
+curl -X POST 'http://<address>/backlight?confirm=yes&level=240&inverted=1'
+```
+
+- If the screen is dark at the level 20 and bright at the level 240, the polarity is inverted.
+- If the screen is bright at the level 20 and dark at the level 240, the polarity is normal. Use `inverted=0`.
+
+### Display settings
+
+If the text is mirrored, or if the colors of the 3 rectangles are not correct, change the settings:
+
+```sh
+curl -X POST 'http://<address>/display?confirm=yes&mirror=0'
+curl -X POST 'http://<address>/display?confirm=yes&invert=0'
+```
+
+If red and blue are exchanged with the 2 values of `invert`, the color order is not correct. Change the constant `COLOR_ORDER` in `screen.rs`, then build the image again.
+
+### Return to the official firmware
+
+- `curl -X POST 'http://<address>/reboot?confirm=yes'`, or a power cycle: the bootloader rolls back to the official firmware.
+- `curl -X POST 'http://<address>/boot-official?confirm=yes'` selects the partition of the official firmware, then restarts.
+
+The firmware obeys the [safety rules](#safety) of the rescue firmware. A panic or a fatal error also restarts the device, thus the official firmware starts again.
 
 ## Local files
 
