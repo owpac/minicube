@@ -14,6 +14,11 @@ from pathlib import Path
 
 from minicube_tools.download import download_file
 from minicube_tools.errors import MinicubeError
+from minicube_tools.firmware_build import (
+    FIRMWARE_PACKAGES,
+    build_firmware_image,
+    load_wifi_credentials,
+)
 from minicube_tools.function_diff import (
     FunctionFingerprint,
     compare_functions,
@@ -22,10 +27,6 @@ from minicube_tools.image import FirmwareImage, load_firmware_image
 from minicube_tools.linker_symbols import parse_linker_symbols
 from minicube_tools.manifest import load_manifest
 from minicube_tools.project import ProjectPaths, find_project_paths
-from minicube_tools.rescue_build import (
-    build_rescue_image,
-    load_wifi_credentials,
-)
 from minicube_tools.rust_setup import (
     install_rust,
     run_rust_command,
@@ -264,14 +265,14 @@ def _run_rust_run(paths: ProjectPaths, command: Sequence[str]) -> int:
     )
 
 
-def _run_rescue_build(paths: ProjectPaths) -> int:
+def _run_firmware_build(paths: ProjectPaths, package: str) -> int:
     credentials = load_wifi_credentials(paths.device_configuration)
-    rescue_image = build_rescue_image(
-        paths, credentials, rust_environment(paths, os.environ)
+    firmware_image = build_firmware_image(
+        paths, package, credentials, rust_environment(paths, os.environ)
     )
-    print(f"Image:   {rescue_image.path.relative_to(paths.root)}")
-    print(f"Size:    {rescue_image.size_bytes} bytes")
-    print(f"SHA-256: {rescue_image.sha256}")
+    print(f"Image:   {firmware_image.path.relative_to(paths.root)}")
+    print(f"Size:    {firmware_image.size_bytes} bytes")
+    print(f"SHA-256: {firmware_image.sha256}")
     return 0
 
 
@@ -352,12 +353,15 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Program and arguments, after `--`.",
     )
 
-    rescue = commands.add_parser("rescue", help="Use the rescue firmware.")
-    rescue_commands = rescue.add_subparsers(
-        dest="rescue_command", required=True
+    firmware = commands.add_parser("firmware", help="Use the firmware.")
+    firmware_commands = firmware.add_subparsers(
+        dest="firmware_command", required=True
     )
-    rescue_commands.add_parser(
-        "build", help="Build the OTA image into work/firmware/."
+    firmware_build = firmware_commands.add_parser(
+        "build", help="Build an OTA image into work/firmware/."
+    )
+    firmware_build.add_argument(
+        "package", choices=FIRMWARE_PACKAGES, help="Firmware package."
     )
     return parser
 
@@ -393,8 +397,10 @@ RUST_COMMANDS: dict[str, CommandRunner] = {
     ),
 }
 
-RESCUE_COMMANDS: dict[str, CommandRunner] = {
-    "build": lambda paths, arguments: _run_rescue_build(paths),
+FIRMWARE_COMMANDS: dict[str, CommandRunner] = {
+    "build": lambda paths, arguments: _run_firmware_build(
+        paths, arguments.package
+    ),
 }
 
 COMMANDS: dict[str, CommandRunner] = {
@@ -406,8 +412,8 @@ COMMANDS: dict[str, CommandRunner] = {
     "rust": lambda paths, arguments: RUST_COMMANDS[arguments.rust_command](
         paths, arguments
     ),
-    "rescue": lambda paths, arguments: RESCUE_COMMANDS[
-        arguments.rescue_command
+    "firmware": lambda paths, arguments: FIRMWARE_COMMANDS[
+        arguments.firmware_command
     ](paths, arguments),
 }
 

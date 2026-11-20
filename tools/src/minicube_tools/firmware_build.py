@@ -1,4 +1,4 @@
-"""Build of the rescue firmware and of its OTA image.
+"""Build of a firmware package and of its OTA image.
 
 The build puts the Wi-Fi name and the Wi-Fi password of the device in
 the firmware. Thus each output file goes to `work/firmware/`, which
@@ -18,10 +18,11 @@ from minicube_tools.project import ProjectPaths
 from minicube_tools.rust_setup import run_rust_command
 
 __all__ = [
-    "RescueBuildError",
-    "RescueImage",
+    "FIRMWARE_PACKAGES",
+    "BuiltImage",
+    "FirmwareBuildError",
     "WifiCredentials",
-    "build_rescue_image",
+    "build_firmware_image",
     "load_wifi_credentials",
 ]
 
@@ -33,9 +34,9 @@ PASSWORD_VARIABLE = "MINICUBE_WIFI_PASSWORD"  # noqa: S105 (variable name)
 MAX_SSID_BYTES = 32
 MAX_PASSWORD_BYTES = 64
 
-PACKAGE_NAME = "minicube-rescue"
-ELF_PATH_IN_TARGET = Path("xtensa-esp32-espidf/release") / PACKAGE_NAME
-IMAGE_NAME = f"{PACKAGE_NAME}.bin"
+# Binary packages of the cargo workspace in firmware/.
+FIRMWARE_PACKAGES = ("minicube", "minicube-rescue")
+ELF_FOLDER_IN_TARGET = Path("xtensa-esp32-espidf/release")
 # The official application has 2 149 008 bytes, so each OTA partition
 # has this size or more. The limit keeps a margin.
 MAX_IMAGE_SIZE_BYTES = 2_000_000
@@ -43,8 +44,8 @@ BUILD_TIMEOUT_SECONDS = 3600
 IMAGE_TIMEOUT_SECONDS = 120
 
 
-class RescueBuildError(MinicubeError):
-    """The rescue firmware cannot be built."""
+class FirmwareBuildError(MinicubeError):
+    """A firmware package cannot be built."""
 
 
 @dataclass(frozen=True)
@@ -63,8 +64,8 @@ class WifiCredentials:
 
 
 @dataclass(frozen=True)
-class RescueImage:
-    """OTA image of the rescue firmware.
+class BuiltImage:
+    """OTA image of a firmware package.
 
     Attributes:
         path: Image file.
@@ -86,12 +87,12 @@ def _required_text(
     # The messages do not show the value: it is a secret.
     value = configuration.get(key)
     if not isinstance(value, str) or not value:
-        raise RescueBuildError(
+        raise FirmwareBuildError(
             f"{str(configuration_path)!r}: the key {key!r} must be a "
             "text value that is not empty."
         )
     if len(value.encode("utf-8")) > max_size_bytes:
-        raise RescueBuildError(
+        raise FirmwareBuildError(
             f"{str(configuration_path)!r}: the value of the key "
             f"{key!r} has more than {max_size_bytes} bytes."
         )
@@ -109,12 +110,12 @@ def load_wifi_credentials(configuration_path: Path) -> WifiCredentials:
         The Wi-Fi network.
 
     Raises:
-        RescueBuildError: If the file is missing or not correct.
+        FirmwareBuildError: If the file is missing or not correct.
     """
     try:
         configuration_text = configuration_path.read_text(encoding="utf-8")
     except FileNotFoundError as error:
-        raise RescueBuildError(
+        raise FirmwareBuildError(
             f"{str(configuration_path)!r} is missing. Copy "
             "`/.sys/config.json` from the device first."
         ) from error
@@ -122,11 +123,11 @@ def load_wifi_credentials(configuration_path: Path) -> WifiCredentials:
         configuration = json.loads(configuration_text)
     except json.JSONDecodeError:
         # No exception chain: the cause can show a part of the file.
-        raise RescueBuildError(
+        raise FirmwareBuildError(
             f"{str(configuration_path)!r} is not correct JSON."
         ) from None
     if not isinstance(configuration, dict):
-        raise RescueBuildError(
+        raise FirmwareBuildError(
             f"{str(configuration_path)!r} must contain a JSON object."
         )
     return WifiCredentials(
@@ -167,25 +168,33 @@ def _convert_elf_to_image(elf_path: Path, image_path: Path) -> None:
     )
 
 
-def build_rescue_image(
+def build_firmware_image(
     paths: ProjectPaths,
+    package: str,
     credentials: WifiCredentials,
     environment: Mapping[str, str],
-) -> RescueImage:
-    """Build the rescue firmware, then make its OTA image.
+) -> BuiltImage:
+    """Build a firmware package, then make its OTA image.
 
     Args:
         paths: Paths of the repository.
+        package: Name of a binary package of the cargo workspace.
         credentials: Wi-Fi network that the firmware joins.
         environment: Environment from `rust_environment`.
 
     Returns:
-        The OTA image, in `work/firmware/`.
+        The OTA image `work/firmware/<package>.bin`.
 
     Raises:
-        RescueBuildError: If the build does not complete, or if the
-            image is too large for an OTA partition.
+        FirmwareBuildError: If the package is unknown, if the build
+            does not complete, or if the image is too large for an
+            OTA partition.
     """
+    if package not in FIRMWARE_PACKAGES:
+        raise FirmwareBuildError(
+            f"Unknown firmware package {package!r}. The packages are "
+            f"{FIRMWARE_PACKAGES!r}."
+        )
     build_environment = {
         **environment,
         SSID_VARIABLE: credentials.ssid,
@@ -193,24 +202,25 @@ def build_rescue_image(
     }
     exit_code = run_rust_command(
         paths,
-        ["cargo", "build", "--release", "--package", PACKAGE_NAME],
+        ["cargo", "build", "--release", "--package", package],
         build_environment,
         timeout_seconds=BUILD_TIMEOUT_SECONDS,
     )
     if exit_code != 0:
-        raise RescueBuildError(
+        raise FirmwareBuildError(
             f"cargo stopped with the exit code {exit_code}."
         )
-    elf_path = Path(environment["CARGO_TARGET_DIR"]) / ELF_PATH_IN_TARGET
-    image_path = paths.firmware_output / IMAGE_NAME
+    target_folder = Path(environment["CARGO_TARGET_DIR"])
+    elf_path = target_folder / ELF_FOLDER_IN_TARGET / package
+    image_path = paths.firmware_output / f"{package}.bin"
     _convert_elf_to_image(elf_path, image_path)
     size_bytes = image_path.stat().st_size
     if size_bytes >= MAX_IMAGE_SIZE_BYTES:
-        raise RescueBuildError(
+        raise FirmwareBuildError(
             f"{str(image_path)!r} has {size_bytes} bytes. The limit is "
             f"{MAX_IMAGE_SIZE_BYTES} bytes."
         )
-    return RescueImage(
+    return BuiltImage(
         path=image_path,
         size_bytes=size_bytes,
         sha256=sha256_of_file(image_path),

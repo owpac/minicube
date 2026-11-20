@@ -2,11 +2,13 @@ from pathlib import Path
 
 import pytest
 
-from minicube_tools.rescue_build import (
-    RescueBuildError,
+from minicube_tools.firmware_build import (
+    FirmwareBuildError,
     WifiCredentials,
+    build_firmware_image,
     load_wifi_credentials,
 )
+from minicube_tools.project import ProjectPaths
 
 
 def _write_configuration(tmp_path: Path, text: str) -> Path:
@@ -38,7 +40,7 @@ def test_wifi_credentials_text_hides_the_values() -> None:
 
 
 def test_load_wifi_credentials_refuses_a_missing_file(tmp_path: Path) -> None:
-    with pytest.raises(RescueBuildError, match="is missing"):
+    with pytest.raises(FirmwareBuildError, match="is missing"):
         load_wifi_credentials(tmp_path / "config.json")
 
 
@@ -68,7 +70,7 @@ def test_load_wifi_credentials_refuses_an_incorrect_file(
 ) -> None:
     configuration_path = _write_configuration(tmp_path, configuration_text)
 
-    with pytest.raises(RescueBuildError, match=message):
+    with pytest.raises(FirmwareBuildError, match=message):
         load_wifi_credentials(configuration_path)
 
 
@@ -77,8 +79,21 @@ def test_load_wifi_credentials_error_hides_the_values(tmp_path: Path) -> None:
         tmp_path, '{"a": "demo-network", "p": 12, "x": "demo-password"'
     )
 
-    with pytest.raises(RescueBuildError) as error_info:
+    with pytest.raises(FirmwareBuildError) as error_info:
         load_wifi_credentials(configuration_path)
 
     assert "demo-network" not in str(error_info.value)
     assert "demo-password" not in str(error_info.value)
+
+
+def test_build_firmware_image_refuses_an_unknown_package(
+    tmp_path: Path,
+) -> None:
+    credentials = WifiCredentials(
+        ssid="demo-network", password="demo-password"
+    )
+
+    with pytest.raises(FirmwareBuildError, match="Unknown firmware package"):
+        build_firmware_image(
+            ProjectPaths(root=tmp_path), "other", credentials, {}
+        )
