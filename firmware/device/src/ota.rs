@@ -64,6 +64,58 @@ impl Drop for OtaUpdate {
     }
 }
 
+/// OTA state of the running application.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    New,
+    PendingVerify,
+    Valid,
+    Invalid,
+    Aborted,
+    Undefined,
+    Unknown,
+}
+
+impl State {
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::New => "new",
+            Self::PendingVerify => "pending verify",
+            Self::Valid => "valid",
+            Self::Invalid => "invalid",
+            Self::Aborted => "aborted",
+            Self::Undefined => "undefined",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// OTA state of the running application.
+pub fn running_state() -> Result<State> {
+    let partition = system::running_partition().context("no running partition")?;
+    let mut state = 0;
+    // SAFETY: the 2 pointers are valid.
+    esp!(unsafe { sys::esp_ota_get_state_partition(partition, &mut state) })?;
+    Ok(match state {
+        sys::esp_ota_img_states_t_ESP_OTA_IMG_NEW => State::New,
+        sys::esp_ota_img_states_t_ESP_OTA_IMG_PENDING_VERIFY => State::PendingVerify,
+        sys::esp_ota_img_states_t_ESP_OTA_IMG_VALID => State::Valid,
+        sys::esp_ota_img_states_t_ESP_OTA_IMG_INVALID => State::Invalid,
+        sys::esp_ota_img_states_t_ESP_OTA_IMG_ABORTED => State::Aborted,
+        sys::esp_ota_img_states_t_ESP_OTA_IMG_UNDEFINED => State::Undefined,
+        _ => State::Unknown,
+    })
+}
+
+/// Marks the running application as valid. After this call, the
+/// bootloader does not go back to the previous application.
+pub fn mark_valid() -> Result<()> {
+    // SAFETY: the function has no precondition. It writes the OTA data
+    // partition only.
+    esp!(unsafe { sys::esp_ota_mark_app_valid_cancel_rollback() })?;
+    Ok(())
+}
+
 /// Makes the other application partition the boot partition.
 ///
 /// Returns the label of the partition.

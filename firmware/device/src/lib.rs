@@ -5,7 +5,7 @@
 //! - It does not initialize, erase or write the NVS partition.
 //! - It writes the flash only in the endpoints `/boot-official` (OTA
 //!   data) and `/ota` (OTA data and the other application partition),
-//!   and in `ota::mark_valid` and `ota::rollback` (OTA data).
+//!   and in `ota::mark_valid` (OTA data).
 //! - It does not mark the application as valid by itself. Only a
 //!   firmware that calls `ota::mark_valid` leaves the OTA state
 //!   "pending verify". Until then, a bootloader with the rollback

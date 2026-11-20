@@ -24,10 +24,7 @@ pub fn start(
     app: App,
     details: impl Fn() -> String + Send + 'static,
 ) -> Result<EspHttpServer<'static>> {
-    let mut server = EspHttpServer::new(&Configuration {
-        stack_size: STACK_SIZE,
-        ..Default::default()
-    })?;
+    let mut server = server()?;
     server.fn_handler("/", Method::Get, move |request| {
         send_text(request, 200, &(system::report(app) + &details()))
     })?;
@@ -40,6 +37,15 @@ pub fn start(
     })?;
     flash::register(&server)?;
     Ok(server)
+}
+
+/// Starts a server without endpoints. The application adds its own
+/// endpoints, and can use the handlers of this module.
+pub fn server() -> Result<EspHttpServer<'static>> {
+    Ok(EspHttpServer::new(&Configuration {
+        stack_size: STACK_SIZE,
+        ..Default::default()
+    })?)
 }
 
 /// Value of a parameter in the query string of a URI.
@@ -90,11 +96,14 @@ fn send_boot_result(request: HttpRequest, result: Result<String>) -> Result<()> 
     }
 }
 
-fn boot_official(request: HttpRequest) -> Result<()> {
+/// `POST /boot-official`: selects the other application partition.
+pub fn boot_official(request: HttpRequest) -> Result<()> {
     send_boot_result(request, ota::select_other_app())
 }
 
-fn install(mut request: HttpRequest) -> Result<()> {
+/// `POST /ota`: writes the request body to the other application
+/// partition, then selects it.
+pub fn install(mut request: HttpRequest) -> Result<()> {
     let length = request
         .header("Content-Length")
         .and_then(|value| value.parse::<usize>().ok());
@@ -105,7 +114,8 @@ fn install(mut request: HttpRequest) -> Result<()> {
     send_boot_result(request, result)
 }
 
-fn reboot(request: HttpRequest) -> Result<()> {
+/// `POST /reboot`: answers, then asks for a restart.
+pub fn reboot(request: HttpRequest) -> Result<()> {
     send_text(request, 200, "The device restarts.\n")?;
     system::request_restart();
     Ok(())
