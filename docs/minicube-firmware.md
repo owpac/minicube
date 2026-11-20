@@ -159,9 +159,15 @@ This firmware has no `/flash` and no `/partitions.bin`: the flash contains the W
 After an installation, the application is "pending verify". In this state, each restart and each power cut starts the previous firmware.
 
 - **First installation** (from the official firmware): the client starts paused. Do the tests, start the client with `POST /client?confirm=yes&run=1`, and let the device run for 2 hours or more. Read `GET /` at regular intervals: the free heap and the heap minimums must stay stable. Then send `POST /validate?confirm=yes`. After the validation, the bootloader does not go back to the official firmware any more.
-- **Next versions** (with `/ota` of minicube): the new version validates itself after 2 min, a station connection, a correct `/api/display`, an image on the display and no error. If it does not validate itself, a restart starts the previous minicube.
+- **Next versions**: the new version validates itself after 2 min, a station connection, a correct `/api/display`, an image on the display and no error. If it does not validate itself, a restart starts the previous firmware.
 
-The first update with `/ota` of minicube writes the partition of the official firmware (app0). To install the official firmware again, send `work/vendor/FW_Cube-Max_V3.3.45EN.bin` to `/ota`.
+The validation does not remove the official firmware: it stays in app0, and `POST /boot-official` starts it. Only an update with `/ota` of minicube writes app0. Until the owner removes the official firmware, install each new version through the official firmware:
+
+1. Send `POST /boot-official?confirm=yes`. The official firmware starts.
+2. Send the new image to `/update` of the official firmware (see [Install from the official firmware](#install-from-the-official-firmware)). The image goes to app1.
+3. The new version starts "pending verify", and validates itself after its checks. If it does not, a restart starts the official firmware.
+
+To install the official firmware again after an update with `/ota` of minicube, send `work/vendor/FW_Cube-Max_V3.3.45EN.bin` to `/ota`.
 
 ### Install from the official firmware
 
@@ -178,6 +184,8 @@ The RTC record counts the abnormal restarts in a row: panic, watchdog, brownout,
 After 3 abnormal restarts in a row, the firmware starts in the safe mode. This mode uses only the parts of the rescue firmware: the Wi-Fi network of the build (then the access point `minicube-rescue`), and an HTTP server with `/`, `/ota`, `/reboot` and `/boot-official`. It does not use the NVS, the display, the touch pad or the client. Only `/reboot` and `/ota` stop the safe mode.
 
 The safe mode cannot start before the validation: then a restart starts the previous firmware.
+
+Test on the device (2026-11-20, version 0.2.0, after the validation): 3 times `POST /panic` gave the crash counter 1, then 2, then the safe mode. The safe mode answered `GET /` (free heap 186 KiB) and `404` for `/setup`. Then `/reboot` started the normal mode with the counter 0. If the safe mode does not answer, a power cut sets the counter to 0 and starts the normal mode.
 
 ## Trace of the start
 
@@ -197,7 +205,7 @@ The next start of minicube shows the trace in `GET /`, line "Previous start". An
 
 ## Measurements on the device
 
-Installation 3 and 4 of 2026-11-20, with a larapaper server (HTTPS), and the 2 test recipes of [larapaper.md](larapaper.md).
+Installations 3, 4 and 5 of 2026-11-20, with a larapaper server (HTTPS), and the 2 test recipes of [larapaper.md](larapaper.md).
 
 | Step | Smallest free internal RAM | Largest free block |
 |------|----------------------------|--------------------|
@@ -221,7 +229,10 @@ Installation 3 and 4 of 2026-11-20, with a larapaper server (HTTPS), and the 2 t
 | 1 | The upload gave an empty body: the official firmware did not install the image. The trace of installation 2 ("no trace") confirmed it. |
 | 2 | Correct start. A change of the Wi-Fi network with a wrong password left the device without Wi-Fi: ESP-IDF refuses `esp_wifi_set_config` while the station tries to connect (`ESP_ERR_WIFI_STATE`). Correction: the driver stops before a new station configuration. |
 | 3 | Correct start, cycle, Wi-Fi change and return. A double click gave a click: the raw value of the pad falls to approximately 3, and a moving average saw the end of a touch 350 ms late. Correction: 2 raw values in a row, each 25 ms. |
-| 4 | Correct start, double click, clock, night schedule, setup access point. Start of the test of 2 hours. |
+| 4 | Correct start, double click, clock, night schedule, setup access point. Then a test of 2 hours: 125 cycles, 0 error, free heap 159 220 to 159 256 bytes, smallest free heap of the cycles 53.5 KiB without change. |
+| Validation | `POST /validate` on version 0.2.0. The OTA state became "valid", and app0 kept the official firmware. |
+| Safe mode | 3 times `POST /panic`: the crash counter gave 1, 2, then the safe mode. `/reboot` started the normal mode again. |
+| 5 | Version 0.2.1 through `/boot-official`, then `/update` of the official firmware. The official firmware started from the validated minicube. Version 0.2.1 validated itself after 130 s. |
 
 ## Limits
 

@@ -13,7 +13,8 @@ GeekMagic publishes only binaries of its firmware ([GeekMagicClock/Cube-Max](htt
 3. Done: a first minicube firmware that shows text on the display. On 2026-11-20, the test on the device confirmed the display, the backlight and the touch pad.
 4. Done: the [bench firmware](#bench-firmware) measured the limits of the device ([performance.md](docs/performance.md)): no PSRAM, 149 KiB of free RAM, a download speed of approximately 400 KiB/s, and the decode times of JPEG, PNG, GIF and MJPEG.
 5. Done: the owner selected path A: still PNG images from a larapaper server, as a TRMNL device ([larapaper.md](docs/larapaper.md)).
-6. In progress: the [minicube firmware](#minicube-firmware), a TRMNL client of larapaper with a clock screen ([minicube-firmware.md](docs/minicube-firmware.md)). On 2026-11-20, the tests of version 0.2.0 on the device were correct. A test of 2 hours comes before the validation.
+6. Done: the [minicube firmware](#minicube-firmware) 0.2.1, a TRMNL client of larapaper with a clock screen ([minicube-firmware.md](docs/minicube-firmware.md)). On 2026-11-20, it became the permanent firmware of the device. The official firmware stays in app0 as a backup.
+7. Next: the Monitor screen (AIDA64), a device token, and the study of an own server.
 
 ## Folders
 
@@ -148,8 +149,8 @@ The build writes the Wi-Fi network of the device into the image, as for the resc
 Important points:
 
 - After an installation, the firmware is "pending verify": a restart or a power cut starts the previous firmware. Send `POST /validate?confirm=yes` only after a long test (2 hours or more) with a stable heap in `GET /`.
-- After the validation, the bootloader does not go back to the official firmware. After 3 abnormal restarts in a row, the firmware starts in a safe mode with only Wi-Fi and `/ota`.
-- The first update with `/ota` of minicube writes the partition of the official firmware.
+- After the validation, the bootloader does not go back to the official firmware by itself. After 3 abnormal restarts in a row, the firmware starts in a safe mode with only Wi-Fi, `/ota`, `/reboot` and `/boot-official`.
+- The official firmware stays in app0 as a backup: `POST /boot-official?confirm=yes` starts it. Install the next versions with `/update` of the official firmware. An update with `/ota` of minicube writes app0.
 - The endpoints have no token yet. Use the firmware only on a network that you trust.
 
 ## Bench firmware
