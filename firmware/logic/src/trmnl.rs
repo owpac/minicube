@@ -103,6 +103,21 @@ pub fn parse_display(body: &[u8]) -> Result<DisplayResponse, String> {
     serde_json::from_slice(body).map_err(|error| format!("display response: {error}"))
 }
 
+/// True if a body is a JSON object with a field `message`: the error
+/// response of larapaper. A proxy in front of a stopped larapaper can
+/// also answer 404, with another body: this is a server error, not an
+/// unknown device.
+pub fn is_server_message(body: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|value| {
+            value
+                .as_object()
+                .map(|object| object.contains_key("message"))
+        })
+        .unwrap_or(false)
+}
+
 /// A number, or a text that contains a number. Another value gives
 /// `None`: the device then uses its default.
 fn number_or_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
@@ -203,6 +218,18 @@ mod tests {
         let response = parse_display(br#"{"status":202,"refresh_rate":1}"#).unwrap();
         assert!(!response.is_correct());
         assert_eq!(response.refresh_seconds(), MIN_REFRESH_SECONDS);
+    }
+
+    #[test]
+    fn knows_the_404_body_of_larapaper() {
+        assert!(is_server_message(
+            br#"{"message":"MAC Address not registered (or not set), or invalid access token"}"#
+        ));
+        assert!(is_server_message(
+            br#"{"status":404,"message":"MAC Address not registered"}"#
+        ));
+        assert!(!is_server_message(b"404 page not found"));
+        assert!(!is_server_message(br#"["message"]"#));
     }
 
     #[test]

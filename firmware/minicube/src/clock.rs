@@ -67,7 +67,8 @@ pub struct Clock {
 
 impl Clock {
     /// Starts SNTP with the server first (then the default servers),
-    /// and sets the time zone (POSIX format).
+    /// and sets the time zone (POSIX format). SNTP uses lwIP: start
+    /// the network first.
     pub fn start(ntp_server: &str, time_zone: &str) -> Self {
         set_time_zone(time_zone);
         let mut configuration = SntpConf::default();
@@ -91,7 +92,8 @@ impl Clock {
     }
 }
 
-fn set_time_zone(time_zone: &str) {
+/// Sets the time zone (POSIX format) of the local time.
+pub fn set_time_zone(time_zone: &str) {
     let (Ok(name), Ok(value)) = (CString::new("TZ"), CString::new(time_zone)) else {
         return;
     };

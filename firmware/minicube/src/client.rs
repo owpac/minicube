@@ -292,7 +292,7 @@ impl Client {
         ];
         let connection = self.connect()?;
         let (status, body) = request(connection, Method::Get, &url, &headers, None)?;
-        if status == 404 {
+        if status == 404 && trmnl::is_server_message(&body) {
             // larapaper does not know the API key. The key stays, and the
             // next cycle sends /api/setup first.
             self.registered = Some(false);
@@ -354,7 +354,7 @@ impl Client {
         ];
         let connection = self.connect()?;
         let (status, body) = request(connection, Method::Get, &url, &headers, None)?;
-        if status == 404 {
+        if status == 404 && trmnl::is_server_message(&body) {
             return Ok(None);
         }
         ensure!(status == 200, "GET /api/setup: status {status}");

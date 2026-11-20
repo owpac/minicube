@@ -124,6 +124,10 @@ pub fn run() -> Result<()> {
     let pins = peripherals.pins;
     let (sender, receiver) = mpsc::channel();
     let shared: Shared = Arc::new(Mutex::new(Status::default()));
+    // The watchdog also covers the start: a blocked driver causes a
+    // panic, and the panic counts as a crash.
+    // SAFETY: a null handle is the task that calls the function.
+    unsafe { sys::esp_task_wdt_add(std::ptr::null_mut()) };
 
     let mut store = crate::store::Store::open();
     let settings = store.load_settings(Credentials::of_build().as_ref());
@@ -136,7 +140,7 @@ pub fn run() -> Result<()> {
         at_start.text()
     );
 
-    let clock = Clock::start(&settings.ntp_server, &settings.time_zone);
+    clock::set_time_zone(&settings.time_zone);
     let mut backlight_error = None;
     let backlight = match Backlight::new(
         peripherals.ledc.timer0,
@@ -183,13 +187,17 @@ pub fn run() -> Result<()> {
         password: settings.wifi_password.clone(),
     });
     // The station continues to try: the setup access point opens after
-    // some minutes without a connection.
+    // some minutes without a connection. The first attempt takes 30 s
+    // at most, less than the limit of the watchdog.
+    client::feed_watchdog();
     let network = Network::start_with(
         peripherals.modem,
         EspSystemEventLoop::take()?,
         credentials,
         false,
     )?;
+    client::feed_watchdog();
+    let clock = Clock::start(&settings.ntp_server, &settings.time_zone);
     let mut server = http::server()?;
     endpoints::register(&mut server, &shared, &sender)?;
     touch::start(pins.gpio32, shared.clone(), sender.clone());
@@ -294,8 +302,6 @@ fn random_password() -> String {
 
 impl Controller {
     fn run_loop(&mut self, receiver: &Receiver<Command>) {
-        // SAFETY: a null handle is the task that calls the function.
-        unsafe { sys::esp_task_wdt_add(std::ptr::null_mut()) };
         while !system::is_restart_requested() {
             client::feed_watchdog();
             match receiver.recv_timeout(TICK) {
@@ -816,6 +822,7 @@ impl Controller {
             || self.started.elapsed() < VALIDATION_DELAY
             || !matches!(self.network.link(), Link::Station(_))
             || self.client.successes == 0
+            || self.client.current.is_none()
             || self.client.health.failures() > 0
         {
             return;
