@@ -82,6 +82,8 @@ ignore = [
   "D100",     # no docstring for a test module
   "D104",     # no docstring for tests/__init__.py
   "D103",     # no docstring for a test function: its name tells the behavior
+  "S105",     # demo passwords in the tests of the Wi-Fi configuration
+  "S106",     # demo passwords in the tests of the Wi-Fi configuration
 ]
 # The CLI prints its output.
 "src/minicube_tools/__main__.py" = ["T201"]

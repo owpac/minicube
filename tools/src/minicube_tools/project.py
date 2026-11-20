@@ -66,6 +66,21 @@ class ProjectPaths:
         """Return the folder of the decompiler output."""
         return self.work / "analysis"
 
+    @property
+    def firmware(self) -> Path:
+        """Return the folder of the Rust workspace of the firmware."""
+        return self.root / "firmware"
+
+    @property
+    def firmware_output(self) -> Path:
+        """Return the folder of the built firmware images."""
+        return self.work / "firmware"
+
+    @property
+    def device_configuration(self) -> Path:
+        """Return the copy of the configuration file of the device."""
+        return self.work / "device/http/.sys/config.json"
+
 
 def find_project_paths(
     start_folder: Path,

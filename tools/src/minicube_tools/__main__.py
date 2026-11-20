@@ -22,9 +22,19 @@ from minicube_tools.image import FirmwareImage, load_firmware_image
 from minicube_tools.linker_symbols import parse_linker_symbols
 from minicube_tools.manifest import load_manifest
 from minicube_tools.project import ProjectPaths, find_project_paths
+from minicube_tools.rescue_build import (
+    build_rescue_image,
+    load_wifi_credentials,
+)
+from minicube_tools.rust_setup import (
+    install_rust,
+    run_rust_command,
+    rust_environment,
+)
 
 PERIPHERALS_LINKER_SCRIPT = "esp32.peripherals.ld"
 PROGRESS_STEP = 500
+RUST_COMMAND_TIMEOUT_SECONDS = 3600
 
 
 def _print_image(image_path: Path, firmware_image: FirmwareImage) -> None:
@@ -239,6 +249,32 @@ def _run_ghidra_export(paths: ProjectPaths, program_name: str) -> int:
     return 0
 
 
+def _run_rust_install(paths: ProjectPaths) -> int:
+    commands_folder = install_rust(paths, os.environ)
+    print(f"Rust commands: {commands_folder.relative_to(paths.root)}")
+    return 0
+
+
+def _run_rust_run(paths: ProjectPaths, command: Sequence[str]) -> int:
+    return run_rust_command(
+        paths,
+        command,
+        rust_environment(paths, os.environ),
+        timeout_seconds=RUST_COMMAND_TIMEOUT_SECONDS,
+    )
+
+
+def _run_rescue_build(paths: ProjectPaths) -> int:
+    credentials = load_wifi_credentials(paths.device_configuration)
+    rescue_image = build_rescue_image(
+        paths, credentials, rust_environment(paths, os.environ)
+    )
+    print(f"Image:   {rescue_image.path.relative_to(paths.root)}")
+    print(f"Size:    {rescue_image.size_bytes} bytes")
+    print(f"SHA-256: {rescue_image.sha256}")
+    return 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="minicube-tools",
@@ -300,6 +336,29 @@ def _build_parser() -> argparse.ArgumentParser:
         "export", help="Decompile all the functions into work/analysis/."
     )
     ghidra_export.add_argument("program")
+
+    rust = commands.add_parser("rust", help="Use the Rust toolchain.")
+    rust_commands = rust.add_subparsers(dest="rust_command", required=True)
+    rust_commands.add_parser(
+        "install", help="Install rustup and the esp toolchain in .tools/."
+    )
+    rust_run = rust_commands.add_parser(
+        "run", help="Run a command in firmware/, with the Rust environment."
+    )
+    rust_run.add_argument(
+        "rust_arguments",
+        nargs="+",
+        metavar="argument",
+        help="Program and arguments, after `--`.",
+    )
+
+    rescue = commands.add_parser("rescue", help="Use the rescue firmware.")
+    rescue_commands = rescue.add_subparsers(
+        dest="rescue_command", required=True
+    )
+    rescue_commands.add_parser(
+        "build", help="Build the OTA image into work/firmware/."
+    )
     return parser
 
 
@@ -327,11 +386,28 @@ GHIDRA_COMMANDS: dict[str, CommandRunner] = {
     ),
 }
 
+RUST_COMMANDS: dict[str, CommandRunner] = {
+    "install": lambda paths, arguments: _run_rust_install(paths),
+    "run": lambda paths, arguments: _run_rust_run(
+        paths, arguments.rust_arguments
+    ),
+}
+
+RESCUE_COMMANDS: dict[str, CommandRunner] = {
+    "build": lambda paths, arguments: _run_rescue_build(paths),
+}
+
 COMMANDS: dict[str, CommandRunner] = {
     "fetch": lambda paths, arguments: _run_fetch(paths, arguments.groups),
     "info": lambda paths, arguments: _run_info(arguments.image),
     "ghidra": lambda paths, arguments: GHIDRA_COMMANDS[
         arguments.ghidra_command
+    ](paths, arguments),
+    "rust": lambda paths, arguments: RUST_COMMANDS[arguments.rust_command](
+        paths, arguments
+    ),
+    "rescue": lambda paths, arguments: RESCUE_COMMANDS[
+        arguments.rescue_command
     ](paths, arguments),
 }
 
