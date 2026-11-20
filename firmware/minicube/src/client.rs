@@ -1,0 +1,678 @@
+//! TRMNL client for larapaper: `/api/setup`, `/api/display`, the image
+//! and `/api/log`.
+//!
+//! The client uses one TLS connection at a time. The image has the same
+//! host as the API, thus the client tries to use the connection of
+//! `/api/display` again for the image. The PNG decoder reads the image
+//! during the download, and sends strips of 16 rows to the display: the
+//! file never stays in RAM.
+
+use std::collections::VecDeque;
+use std::io::{self, Cursor, Read};
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use embedded_graphics::pixelcolor::{Rgb565, RgbColor};
+use esp_idf_svc::http::Method;
+use esp_idf_svc::http::client::{Configuration, EspHttpConnection};
+use esp_idf_svc::sys;
+use log::{info, warn};
+use minicube_device::memory::{self, Heap};
+use minicube_device::png::{self, Decoder};
+use minicube_logic::cycle::{Health, needs_download};
+use minicube_logic::trmnl::{self, DisplayResponse, LogEntry};
+
+use crate::screen::{HEIGHT, STRIP_PIXELS, STRIP_ROWS, Screen, WIDTH};
+use crate::state::HeapMinimum;
+
+/// Time limit of each network operation of the API requests.
+const API_TIMEOUT: Duration = Duration::from_secs(15);
+/// Buffers of esp_http_client for the response headers and the
+/// request.
+const RECEIVE_BUFFER_SIZE: usize = 2048;
+const SEND_BUFFER_SIZE: usize = 1024;
+/// Largest JSON response of the API.
+const MAX_JSON_BYTES: usize = 4096;
+/// Largest image file. A photo of 240 x 240 pixels in PNG has
+/// approximately 90 KB.
+const MAX_IMAGE_BYTES: usize = 256 * 1024;
+/// RAM that a TLS connection needs: mbedTLS has an input buffer of
+/// 16 KiB, and the handshake needs more. The client checks this RAM
+/// before each connection, because a failed allocation can stop the
+/// firmware. The installation 1 measures the real values.
+const TLS_MEMORY: usize = 40 * 1024;
+const TLS_LARGEST_BLOCK: usize = 18 * 1024;
+/// Internal RAM that the client keeps free for Wi-Fi and lwIP.
+const RESERVE: usize = 16 * 1024;
+/// Largest number of log entries that wait for `/api/log`.
+const MAX_LOGS: usize = 8;
+
+/// An image of the server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImageRef {
+    pub url: String,
+    pub name: String,
+}
+
+/// Result of a `/api/display` request.
+#[derive(Debug)]
+pub enum DisplayOutcome {
+    /// The response gives an image that the screen does not show.
+    NewImage(ImageRef),
+    SameImage,
+    /// The response has no image, or an image that the client refused
+    /// before.
+    NoImage,
+    /// larapaper does not know the device: it needs Auto-Join, or a
+    /// device with the MAC address of the cube.
+    NotRegistered,
+}
+
+/// An error of the image: network, or format. The client does not
+/// download an image with a format error again.
+#[derive(Debug)]
+pub enum ImageError {
+    Network(anyhow::Error),
+    Format(anyhow::Error),
+}
+
+impl std::fmt::Display for ImageError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Network(error) => write!(formatter, "image download: {error:#}"),
+            Self::Format(error) => write!(formatter, "image format: {error:#}"),
+        }
+    }
+}
+
+/// Values for the headers of the requests.
+pub struct Context<'a> {
+    pub server_url: &'a str,
+    pub rssi: Option<i32>,
+    pub refresh_seconds: u64,
+    /// `powercycle`, `timer` or `button`.
+    pub update_source: &'static str,
+    pub reset_reason: &'static str,
+    pub version: &'static str,
+}
+
+/// Heap minimums of the last steps, for the report.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HeapReport {
+    pub request: Option<HeapMinimum>,
+    pub image: Option<HeapMinimum>,
+    pub all: Option<HeapMinimum>,
+}
+
+pub struct Client {
+    mac: String,
+    pub api_key: Option<String>,
+    pub friendly_id: Option<String>,
+    pub registered: Option<bool>,
+    pub health: Health,
+    /// Image on the display.
+    pub current: Option<ImageRef>,
+    /// Image of the last response that the display does not show.
+    pub pending: Option<ImageRef>,
+    /// Name of the last image with a format error.
+    refused: Option<String>,
+    pub ignored: Vec<String>,
+    image_timeout: Duration,
+    pub refresh_seconds: u64,
+    keep_decoder: bool,
+    decoder: Option<Decoder>,
+    strip: Vec<Rgb565>,
+    connection: Option<EspHttpConnection>,
+    logs: VecDeque<LogEntry>,
+    next_log_id: u32,
+    pub cycles: u32,
+    /// Number of correct `/api/display` responses.
+    pub successes: u32,
+    pub heap: HeapReport,
+}
+
+impl Client {
+    pub fn new(
+        mac: String,
+        api_key: Option<String>,
+        friendly_id: Option<String>,
+        keep_decoder: bool,
+    ) -> Result<Self> {
+        let mut client = Self {
+            mac,
+            api_key,
+            friendly_id,
+            registered: None,
+            health: Health::default(),
+            current: None,
+            pending: None,
+            refused: None,
+            ignored: Vec::new(),
+            image_timeout: Duration::from_secs(trmnl::DEFAULT_IMAGE_TIMEOUT_SECONDS),
+            refresh_seconds: trmnl::DEFAULT_REFRESH_SECONDS,
+            keep_decoder: false,
+            decoder: None,
+            strip: memory::buffer(STRIP_PIXELS, Rgb565::BLACK)?,
+            connection: None,
+            logs: VecDeque::new(),
+            next_log_id: 1,
+            cycles: 0,
+            successes: 0,
+            heap: HeapReport::default(),
+        };
+        client.set_keep_decoder(keep_decoder)?;
+        Ok(client)
+    }
+
+    pub fn keep_decoder(&self) -> bool {
+        self.keep_decoder
+    }
+
+    /// Keeps the buffers of the PNG decoder between 2 images, or
+    /// allocates them for each image, after the TLS handshake.
+    pub fn set_keep_decoder(&mut self, keep: bool) -> Result<()> {
+        self.keep_decoder = keep;
+        if !keep {
+            self.decoder = None;
+        } else if self.decoder.is_none() {
+            memory::ensure_free_with(png::memory(WIDTH), png::LARGEST_BLOCK, RESERVE)?;
+            self.decoder = Some(Decoder::new(WIDTH)?);
+        }
+        Ok(())
+    }
+
+    /// Forgets the API key: the next request is `/api/setup`. For a new
+    /// server.
+    pub fn forget_credentials(&mut self) {
+        self.api_key = None;
+        self.friendly_id = None;
+        self.registered = None;
+        self.current = None;
+        self.pending = None;
+    }
+
+    /// Closes the TLS connection. Its memory becomes free.
+    pub fn close(&mut self) {
+        self.connection = None;
+    }
+
+    /// Adds an entry for `/api/log`.
+    pub fn log(&mut self, level: &'static str, message: String, context: &Context, time: u64) {
+        let heap = Heap::internal();
+        if self.logs.len() >= MAX_LOGS {
+            self.logs.pop_front();
+        }
+        self.logs.push_back(LogEntry {
+            created_at: time,
+            id: self.next_log_id,
+            message,
+            level,
+            source_path: "minicube/src/client.rs",
+            source_line: 0,
+            wifi_signal: context.rssi.unwrap_or(0),
+            wifi_status: if context.rssi.is_some() {
+                "connected"
+            } else {
+                "disconnected"
+            },
+            refresh_rate: context.refresh_seconds,
+            firmware_version: context.version,
+            wake_reason: context.reset_reason,
+            free_heap_size: u32::try_from(heap.free).unwrap_or(u32::MAX),
+            max_alloc_size: u32::try_from(heap.largest_block).unwrap_or(u32::MAX),
+        });
+        self.next_log_id = self.next_log_id.wrapping_add(1);
+    }
+
+    /// Sends `/api/setup` if the client has no API key, then
+    /// `/api/display`.
+    ///
+    /// Returns the API key and the friendly ID if `/api/setup` gave new
+    /// values: the caller keeps them in the NVS.
+    pub fn display(
+        &mut self,
+        context: &Context,
+    ) -> Result<(DisplayOutcome, Option<(String, String)>)> {
+        self.cycles = self.cycles.wrapping_add(1);
+        let monitor = HeapMonitor::start();
+        let result = self.display_steps(context);
+        let minimum = monitor.stop();
+        self.heap.request = Some(minimum);
+        self.record_all(minimum);
+        if result.is_err() {
+            self.close();
+        }
+        result
+    }
+
+    fn display_steps(
+        &mut self,
+        context: &Context,
+    ) -> Result<(DisplayOutcome, Option<(String, String)>)> {
+        let mut new_credentials = None;
+        if self.api_key.is_none() {
+            match self.setup(context)? {
+                Some(credentials) => new_credentials = Some(credentials),
+                None => {
+                    self.registered = Some(false);
+                    return Ok((DisplayOutcome::NotRegistered, None));
+                }
+            }
+        }
+        let api_key = self.api_key.clone().unwrap_or_default();
+        let mac = self.mac.clone();
+        let url = format!("{}/api/display", context.server_url);
+        let rssi = context.rssi.unwrap_or(0).to_string();
+        let refresh = context.refresh_seconds.to_string();
+        let width = trmnl::WIDTH.to_string();
+        let height = trmnl::HEIGHT.to_string();
+        let headers = [
+            ("ID", mac.as_str()),
+            ("Access-Token", api_key.as_str()),
+            ("Content-Type", "application/json"),
+            ("FW-Version", context.version),
+            ("Model", trmnl::MODEL),
+            ("Width", width.as_str()),
+            ("Height", height.as_str()),
+            ("RSSI", rssi.as_str()),
+            ("Refresh-Rate", refresh.as_str()),
+            ("Update-Source", context.update_source),
+            ("Reset-Reason", context.reset_reason),
+        ];
+        let connection = self.connect()?;
+        let (status, body) = request(connection, Method::Get, &url, &headers, None)?;
+        if status == 404 {
+            // larapaper does not know the API key. The key stays: only
+            // Auto-Join gives a key again.
+            self.registered = Some(false);
+            return Ok((DisplayOutcome::NotRegistered, new_credentials));
+        }
+        ensure!(status == 200, "GET /api/display: status {status}");
+        let response = trmnl::parse_display(&body).map_err(|error| anyhow!(error))?;
+        ensure!(
+            response.is_correct(),
+            "GET /api/display: response status {:?}",
+            response.status
+        );
+        self.registered = Some(true);
+        self.successes = self.successes.wrapping_add(1);
+        self.note_ignored(&response);
+        self.refresh_seconds = response.refresh_seconds();
+        self.image_timeout = Duration::from_secs(response.image_timeout_seconds());
+        self.send_logs(context);
+        let outcome = match response.image() {
+            None => DisplayOutcome::NoImage,
+            Some((_, name)) if self.refused.as_deref() == Some(name) => DisplayOutcome::NoImage,
+            Some((url, name)) => {
+                let shown = self.current.as_ref().map(|image| image.name.as_str());
+                if needs_download(shown, name) {
+                    let image = ImageRef {
+                        url: url.to_owned(),
+                        name: name.to_owned(),
+                    };
+                    self.pending = Some(image.clone());
+                    DisplayOutcome::NewImage(image)
+                } else {
+                    self.pending = None;
+                    DisplayOutcome::SameImage
+                }
+            }
+        };
+        Ok((outcome, new_credentials))
+    }
+
+    /// `GET /api/setup`. Returns `None` if larapaper does not know the
+    /// device (HTTP 404).
+    fn setup(&mut self, context: &Context) -> Result<Option<(String, String)>> {
+        let url = format!("{}/api/setup", context.server_url);
+        let mac = self.mac.clone();
+        let rssi = context.rssi.unwrap_or(0).to_string();
+        let width = trmnl::WIDTH.to_string();
+        let height = trmnl::HEIGHT.to_string();
+        let headers = [
+            ("ID", mac.as_str()),
+            ("model-id", trmnl::MODEL),
+            ("Content-Type", "application/json"),
+            ("FW-Version", context.version),
+            ("Model", trmnl::MODEL),
+            ("Width", width.as_str()),
+            ("Height", height.as_str()),
+            ("RSSI", rssi.as_str()),
+        ];
+        let connection = self.connect()?;
+        let (status, body) = request(connection, Method::Get, &url, &headers, None)?;
+        if status == 404 {
+            return Ok(None);
+        }
+        ensure!(status == 200, "GET /api/setup: status {status}");
+        let response = trmnl::parse_setup(&body).map_err(|error| anyhow!(error))?;
+        let (api_key, friendly_id) = response
+            .credentials()
+            .context("GET /api/setup: the response has no API key")?;
+        info!("Setup: friendly ID {friendly_id}");
+        self.api_key = Some(api_key.to_owned());
+        self.friendly_id = Some(friendly_id.to_owned());
+        Ok(Some((api_key.to_owned(), friendly_id.to_owned())))
+    }
+
+    /// Downloads an image and sends it to the display. On success, the
+    /// image becomes the current image.
+    pub fn show_image(&mut self, screen: &mut Screen, image: &ImageRef) -> Result<(), ImageError> {
+        let monitor = HeapMonitor::start();
+        let mut largest_block = Heap::internal().largest_block;
+        let result = self.show_image_steps(screen, image, &mut largest_block);
+        let mut minimum = monitor.stop();
+        minimum.largest_block = minimum.largest_block.min(largest_block);
+        self.heap.image = Some(minimum);
+        self.record_all(minimum);
+        self.close();
+        if !self.keep_decoder {
+            self.decoder = None;
+        }
+        match &result {
+            Ok(()) => {
+                self.current = Some(image.clone());
+                if self.pending.as_ref() == Some(image) {
+                    self.pending = None;
+                }
+            }
+            Err(ImageError::Format(_)) => {
+                self.refused = Some(image.name.clone());
+                if self.pending.as_ref() == Some(image) {
+                    self.pending = None;
+                }
+            }
+            Err(ImageError::Network(_)) => {
+                // The display can show a part of the image.
+                self.current = None;
+                self.pending = Some(image.clone());
+            }
+        }
+        result
+    }
+
+    fn show_image_steps(
+        &mut self,
+        screen: &mut Screen,
+        image: &ImageRef,
+        largest_block: &mut usize,
+    ) -> Result<(), ImageError> {
+        // The connection of /api/display can be closed by the server:
+        // then one more attempt with a new connection.
+        let length = match self.open_image(image) {
+            Ok(length) => length,
+            Err(error) if self.connection.is_some() => {
+                warn!("Image: {error:#}, new connection");
+                self.close();
+                self.open_image(image).map_err(ImageError::Network)?
+            }
+            Err(error) => return Err(ImageError::Network(error)),
+        };
+        if let Some(length) = length
+            && length > MAX_IMAGE_BYTES
+        {
+            return Err(ImageError::Format(anyhow!(
+                "the image has {length} bytes, the limit is {MAX_IMAGE_BYTES}"
+            )));
+        }
+        *largest_block = (*largest_block).min(Heap::internal().largest_block);
+        if self.decoder.is_none() {
+            memory::ensure_free_with(png::memory(WIDTH), png::LARGEST_BLOCK, RESERVE)
+                .map_err(ImageError::Network)?;
+            self.decoder = Some(Decoder::new(WIDTH).map_err(ImageError::Network)?);
+        }
+        let (Some(connection), Some(decoder)) = (self.connection.as_mut(), self.decoder.as_mut())
+        else {
+            return Err(ImageError::Network(anyhow!("no connection")));
+        };
+        let mut stream = Stream {
+            connection,
+            bytes: 0,
+        };
+        let mut signature = [0u8; 8];
+        stream
+            .read_exact(&mut signature)
+            .map_err(|error| ImageError::Network(error.into()))?;
+        if signature != png::SIGNATURE {
+            return Err(ImageError::Format(anyhow!("the file is not a PNG file")));
+        }
+        let mut size_error = None;
+        let strip = &mut self.strip;
+        let mut strip_rows: u16 = 0;
+        let result = decoder.decode(
+            Cursor::new(signature).chain(&mut stream),
+            |header| {
+                if header.width != WIDTH || header.height != HEIGHT {
+                    let error = format!(
+                        "the image has {} x {} pixels, the display has {WIDTH} x {HEIGHT}",
+                        header.width, header.height
+                    );
+                    size_error = Some(error.clone());
+                    bail!(error);
+                }
+                Ok(())
+            },
+            |png_image, row_index, row| {
+                let stride = usize::from(WIDTH);
+                let start = usize::from(strip_rows) * stride;
+                png_image.to_rgb565(row, &mut strip[start..start + stride]);
+                strip_rows += 1;
+                if strip_rows == STRIP_ROWS || row_index + 1 == HEIGHT {
+                    let top = row_index + 1 - strip_rows;
+                    screen.draw_rows(top, WIDTH, &strip[..usize::from(strip_rows) * stride])?;
+                    strip_rows = 0;
+                    *largest_block = (*largest_block).min(Heap::internal().largest_block);
+                }
+                Ok(())
+            },
+        );
+        if let Some(error) = size_error {
+            return Err(ImageError::Format(anyhow!(error)));
+        }
+        let header = result.map_err(ImageError::Network)?;
+        if let Some(length) = length
+            && stream.bytes != length
+        {
+            return Err(ImageError::Network(anyhow!(
+                "the body stopped after {} bytes of {length}",
+                stream.bytes
+            )));
+        }
+        info!(
+            "Image {}: {} bytes, {}",
+            image.name,
+            stream.bytes,
+            header.text()
+        );
+        Ok(())
+    }
+
+    /// Sends the image request. Gives the `Content-Length`.
+    fn open_image(&mut self, image: &ImageRef) -> Result<Option<usize>> {
+        let timeout = self.image_timeout;
+        let connection = match self.connection.as_mut() {
+            Some(connection) => connection,
+            None => {
+                ensure_tls_memory()?;
+                self.connection.insert(new_connection(timeout)?)
+            }
+        };
+        connection
+            .initiate_request(Method::Get, &image.url, &[])
+            .with_context(|| format!("GET {}", image.url))?;
+        connection
+            .initiate_response()
+            .with_context(|| format!("GET {}: no response", image.url))?;
+        let status = connection.status();
+        ensure!(status == 200, "GET {}: status {status}", image.url);
+        Ok(connection
+            .header("Content-Length")
+            .and_then(|value| value.parse().ok()))
+    }
+
+    /// Sends the log entries on the open connection. The entries stay if
+    /// the request does not complete.
+    fn send_logs(&mut self, context: &Context) {
+        if self.logs.is_empty() {
+            return;
+        }
+        let entries: Vec<LogEntry> = self.logs.iter().cloned().collect();
+        let body = trmnl::log_body(&entries);
+        let url = format!("{}/api/log", context.server_url);
+        let api_key = self.api_key.clone().unwrap_or_default();
+        let length = body.len().to_string();
+        let headers = [
+            ("ID", self.mac.as_str()),
+            ("Access-Token", api_key.as_str()),
+            ("Accept", "application/json"),
+            ("Content-Type", "application/json"),
+            ("Content-Length", length.as_str()),
+        ];
+        let Some(connection) = self.connection.as_mut() else {
+            return;
+        };
+        match request(
+            connection,
+            Method::Post,
+            &url,
+            &headers,
+            Some(body.as_bytes()),
+        ) {
+            Ok((status, _)) if status < 300 => self.logs.clear(),
+            Ok((status, _)) => warn!("POST /api/log: status {status}"),
+            Err(error) => warn!("POST /api/log: {error:#}"),
+        }
+    }
+
+    fn connect(&mut self) -> Result<&mut EspHttpConnection> {
+        if self.connection.is_none() {
+            ensure_tls_memory()?;
+            self.connection = Some(new_connection(API_TIMEOUT)?);
+        }
+        self.connection.as_mut().context("no connection")
+    }
+
+    fn note_ignored(&mut self, response: &DisplayResponse) {
+        let mut ignored = Vec::new();
+        if response.update_firmware {
+            ignored.push(format!(
+                "update_firmware (firmware_url {})",
+                response.firmware_url.as_deref().unwrap_or("-")
+            ));
+        }
+        if response.reset_firmware {
+            ignored.push("reset_firmware".to_owned());
+        }
+        if !ignored.is_empty() {
+            warn!("Ignored server fields: {}", ignored.join(", "));
+            self.ignored = ignored;
+        }
+    }
+
+    fn record_all(&mut self, minimum: HeapMinimum) {
+        let all = self.heap.all.get_or_insert(minimum);
+        all.free = all.free.min(minimum.free);
+        all.largest_block = all.largest_block.min(minimum.largest_block);
+    }
+}
+
+fn ensure_tls_memory() -> Result<()> {
+    memory::ensure_free_with(TLS_MEMORY, TLS_LARGEST_BLOCK, RESERVE)
+        .context("not sufficient RAM for a TLS connection")
+}
+
+fn new_connection(timeout: Duration) -> Result<EspHttpConnection> {
+    Ok(EspHttpConnection::new(&Configuration {
+        buffer_size: Some(RECEIVE_BUFFER_SIZE),
+        buffer_size_tx: Some(SEND_BUFFER_SIZE),
+        timeout: Some(timeout),
+        crt_bundle_attach: Some(sys::esp_crt_bundle_attach),
+        ..Default::default()
+    })?)
+}
+
+/// Sends a request, and reads a response body of up to
+/// `MAX_JSON_BYTES`. Gives the status and the body.
+fn request(
+    connection: &mut EspHttpConnection,
+    method: Method,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+) -> Result<(u16, Vec<u8>)> {
+    connection
+        .initiate_request(method, url, headers)
+        .with_context(|| format!("{method:?} {url}"))?;
+    if let Some(body) = body {
+        let mut written = 0;
+        while written < body.len() {
+            written += connection.write(&body[written..])?;
+        }
+    }
+    connection
+        .initiate_response()
+        .with_context(|| format!("{method:?} {url}: no response"))?;
+    let status = connection.status();
+    let mut data = Vec::new();
+    let mut buffer = [0u8; 512];
+    loop {
+        feed_watchdog();
+        let count = connection.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        ensure!(
+            data.len() + count <= MAX_JSON_BYTES,
+            "{method:?} {url}: the response has more than {MAX_JSON_BYTES} bytes"
+        );
+        data.try_reserve(count)?;
+        data.extend_from_slice(&buffer[..count]);
+    }
+    Ok((status, data))
+}
+
+/// Body of the image response, for the decoder.
+struct Stream<'a> {
+    connection: &'a mut EspHttpConnection,
+    bytes: usize,
+}
+
+impl Read for Stream<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        feed_watchdog();
+        let count = self.connection.read(buffer).map_err(io::Error::other)?;
+        self.bytes += count;
+        Ok(count)
+    }
+}
+
+/// Resets the task watchdog of the main loop. A long download stays
+/// in the time limit.
+pub fn feed_watchdog() {
+    // SAFETY: the function has no precondition. It gives an error if
+    // the task does not use the watchdog: this error is not important.
+    unsafe { sys::esp_task_wdt_reset() };
+}
+
+/// Smallest free internal RAM during a step, also inside ESP-IDF
+/// (mbedTLS).
+struct HeapMonitor;
+
+impl HeapMonitor {
+    fn start() -> Self {
+        // SAFETY: the function has no precondition.
+        unsafe { sys::heap_caps_monitor_local_minimum_free_size_start() };
+        Self
+    }
+
+    fn stop(self) -> HeapMinimum {
+        let capabilities = sys::MALLOC_CAP_INTERNAL | sys::MALLOC_CAP_8BIT;
+        // SAFETY: the functions have no precondition.
+        let free = unsafe { sys::heap_caps_get_minimum_free_size(capabilities) };
+        unsafe { sys::heap_caps_monitor_local_minimum_free_size_stop() };
+        HeapMinimum {
+            free,
+            largest_block: Heap::internal().largest_block,
+        }
+    }
+}

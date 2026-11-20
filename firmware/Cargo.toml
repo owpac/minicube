@@ -15,6 +15,7 @@ embuild = { version = "0.33", features = ["espidf"] }
 esp-idf-svc = "=0.53.0"
 log = "0.4"
 minicube-device = { path = "device" }
+minicube-logic = { path = "logic" }
 
 [profile.release]
 opt-level = "s"

@@ -1,0 +1,880 @@
+//! Main loop of the normal mode: drivers, client, screens, validation.
+
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use esp_idf_svc::eventloop::EspSystemEventLoop;
+use esp_idf_svc::hal::peripherals::Peripherals;
+use esp_idf_svc::sys;
+use log::{error, info, warn};
+use minicube_device::http;
+use minicube_device::memory::Heap;
+use minicube_device::network::{Credentials, Link, Network};
+use minicube_device::ota::{self, State};
+use minicube_device::system;
+use minicube_logic::button::Event;
+use minicube_logic::cycle::{MIN_REQUEST_GAP_SECONDS, SETUP_RETRY_SECONDS};
+use minicube_logic::settings::{Changes, Settings};
+use minicube_logic::trmnl;
+
+use crate::backlight::Backlight;
+use crate::client::{self, Client, Context, DisplayOutcome, ImageError, ImageRef};
+use crate::clock::{self, Clock};
+use crate::screen::{ClockView, Screen};
+use crate::state::{self, ClientCommand, Command, ScreenKind, Shared, Status};
+use crate::{APP, boot, endpoints, touch};
+
+/// Interval of the main loop.
+const TICK: Duration = Duration::from_millis(100);
+/// Interval of the update of the status for `GET /`.
+const PUBLISH_INTERVAL: Duration = Duration::from_secs(1);
+/// Time for the HTTP server to send its last response.
+const RESTART_DELAY: Duration = Duration::from_secs(1);
+/// The crash counter goes back to 0 after this time of normal work.
+const STABLE_TIME: Duration = Duration::from_secs(10 * 60);
+/// Smallest time before the automatic validation.
+const VALIDATION_DELAY: Duration = Duration::from_secs(2 * 60);
+/// The setup access point opens alone after this time without a
+/// station connection, and closes after its open time.
+const NO_STATION_TIME: Duration = Duration::from_secs(10 * 60);
+const SETUP_OPEN_TIME: Duration = Duration::from_secs(15 * 60);
+pub const SETUP_SSID: &str = "minicube-setup";
+/// A long press shows the status screen during this time.
+const STATUS_TIME: Duration = Duration::from_secs(60);
+/// After the validation, a restart occurs if the largest free block
+/// stays too small for a TLS connection during this number of cycles.
+const LOW_MEMORY_CYCLES: u32 = 3;
+const LOW_MEMORY_BLOCK: usize = 18 * 1024;
+/// The decoder buffers are allocated for each image by default: the
+/// first installation measures the 2 choices.
+const KEEP_DECODER: bool = false;
+
+struct SetupAccessPoint {
+    password: String,
+    opened: Instant,
+}
+
+struct Validation {
+    at_start: State,
+    is_valid: bool,
+    is_automatic: bool,
+}
+
+impl Validation {
+    fn text(&self) -> String {
+        if self.is_valid {
+            return "valid".to_owned();
+        }
+        match self.at_start {
+            State::PendingVerify if self.is_automatic => {
+                "pending verify: automatic validation after 2 min, with Wi-Fi and a correct \
+                 TRMNL cycle"
+                    .to_owned()
+            }
+            State::PendingVerify => "pending verify: send POST /validate?confirm=yes after the \
+                                     test. A restart before the validation starts the previous \
+                                     firmware."
+                .to_owned(),
+            other => other.text().to_owned(),
+        }
+    }
+}
+
+struct Controller {
+    store: crate::store::Store,
+    settings: Settings,
+    network: Network,
+    screen: Option<Screen>,
+    backlight: Option<Backlight>,
+    clock: Clock,
+    client: Client,
+    shared: Shared,
+    started: Instant,
+    selected: ScreenKind,
+    visible: Option<ScreenKind>,
+    status_until: Option<Instant>,
+    /// Text of the server screen when it has no image.
+    server_message: Vec<String>,
+    client_running: bool,
+    next_display: Instant,
+    next_image: Instant,
+    last_request: Option<Instant>,
+    update_source: &'static str,
+    last_request_text: Option<String>,
+    last_error: Option<String>,
+    setup_access_point: Option<SetupAccessPoint>,
+    no_station_since: Option<Instant>,
+    validation: Validation,
+    crashes_cleared: bool,
+    low_memory_cycles: u32,
+    /// Minute of the last update of the clock and of the backlight.
+    /// `None` forces an update.
+    last_minute: Option<Option<u16>>,
+    last_publish: Instant,
+    display_error: Option<String>,
+    backlight_error: Option<String>,
+    settings_result: Option<String>,
+}
+
+pub fn run() -> Result<()> {
+    let peripherals = Peripherals::take()?;
+    let pins = peripherals.pins;
+    let (sender, receiver) = mpsc::channel();
+    let shared: Shared = Arc::new(Mutex::new(Status::default()));
+
+    let mut store = crate::store::Store::open();
+    let settings = store.load_settings(Credentials::of_build().as_ref());
+    let (api_key, friendly_id) = store.credentials();
+    let at_start = ota::running_state().unwrap_or(State::Unknown);
+    let is_automatic = store.auto_valid();
+    let client_running = at_start != State::PendingVerify || is_automatic;
+    info!(
+        "OTA state {}, automatic validation {is_automatic}",
+        at_start.text()
+    );
+
+    let clock = Clock::start(&settings.ntp_server, &settings.time_zone);
+    let mut backlight_error = None;
+    let backlight = match Backlight::new(
+        peripherals.ledc.timer0,
+        peripherals.ledc.channel0,
+        pins.gpio25,
+        settings.schedule.day_level,
+    ) {
+        Ok(backlight) => Some(backlight),
+        Err(cause) => {
+            error!("Backlight: {cause:#}");
+            backlight_error = Some(format!("{cause:#}"));
+            None
+        }
+    };
+    let mut display_error = None;
+    let mut screen = match Screen::new(
+        peripherals.spi3,
+        pins.gpio18,
+        pins.gpio23,
+        pins.gpio15,
+        pins.gpio2,
+        pins.gpio4,
+    ) {
+        Ok(screen) => Some(screen),
+        Err(cause) => {
+            error!("Display: {cause:#}");
+            display_error = Some(format!("{cause:#}"));
+            None
+        }
+    };
+    if let Some(screen) = &mut screen {
+        let lines = [
+            format!("Version {}", APP.version),
+            format!("Wi-Fi {}", settings.wifi_ssid),
+            "Connection...".to_owned(),
+        ];
+        if let Err(cause) = screen.show_lines("minicube", &lines) {
+            display_error = Some(format!("{cause:#}"));
+        }
+    }
+
+    let credentials = (!settings.wifi_ssid.is_empty()).then(|| Credentials {
+        ssid: settings.wifi_ssid.clone(),
+        password: settings.wifi_password.clone(),
+    });
+    // The station continues to try: the setup access point opens after
+    // some minutes without a connection.
+    let network = Network::start_with(
+        peripherals.modem,
+        EspSystemEventLoop::take()?,
+        credentials,
+        false,
+    )?;
+    let mut server = http::server()?;
+    endpoints::register(&mut server, &shared, &sender)?;
+    touch::start(pins.gpio32, shared.clone(), sender.clone());
+
+    let client = match Client::new(mac_text(), api_key, friendly_id, KEEP_DECODER) {
+        Ok(client) => client,
+        Err(cause) => {
+            warn!("Client: {cause:#}, the decoder buffers are allocated for each image");
+            Client::new(
+                mac_text(),
+                store.credentials().0,
+                store.credentials().1,
+                false,
+            )?
+        }
+    };
+    state::lock(&shared).settings = Some(settings.clone());
+
+    let now = Instant::now();
+    let mut controller = Controller {
+        store,
+        settings,
+        network,
+        screen,
+        backlight,
+        clock,
+        client,
+        shared,
+        started: now,
+        selected: ScreenKind::Server,
+        visible: None,
+        status_until: None,
+        server_message: vec!["Waiting for the".to_owned(), "server image".to_owned()],
+        client_running,
+        next_display: now,
+        next_image: now,
+        last_request: None,
+        update_source: "powercycle",
+        last_request_text: None,
+        last_error: None,
+        setup_access_point: None,
+        no_station_since: None,
+        validation: Validation {
+            at_start,
+            is_valid: at_start == State::Valid,
+            is_automatic,
+        },
+        crashes_cleared: false,
+        low_memory_cycles: 0,
+        last_minute: None,
+        last_publish: now,
+        display_error,
+        backlight_error,
+        settings_result: None,
+    };
+    if !client_running {
+        controller.server_message = vec![
+            "Client paused:".to_owned(),
+            "first test before".to_owned(),
+            "the validation.".to_owned(),
+            "See GET / of the".to_owned(),
+            "device.".to_owned(),
+        ];
+    }
+    controller.run_loop(&receiver);
+    // The server and the Wi-Fi driver stop when this function returns.
+    // Thus the delay is here.
+    info!("Restart");
+    thread::sleep(RESTART_DELAY);
+    Ok(())
+}
+
+/// MAC address of the Wi-Fi station, for the header `ID`.
+fn mac_text() -> String {
+    let mut mac = [0u8; 6];
+    // SAFETY: the buffer has the 6 bytes that the function writes.
+    unsafe { sys::esp_read_mac(mac.as_mut_ptr(), sys::esp_mac_type_t_ESP_MAC_WIFI_STA) };
+    trmnl::mac_text(mac)
+}
+
+/// Values for the headers of the requests.
+fn context<'a>(
+    settings: &'a Settings,
+    network: &Network,
+    refresh_seconds: u64,
+    update_source: &'static str,
+) -> Context<'a> {
+    Context {
+        server_url: &settings.server_url,
+        rssi: network.rssi(),
+        refresh_seconds,
+        update_source,
+        reset_reason: boot::reset_text(),
+        version: APP.version,
+    }
+}
+
+/// 8 random characters, without the characters that look alike.
+fn random_password() -> String {
+    const ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
+    let mut bytes = [0u8; 8];
+    // SAFETY: the buffer is valid for its length.
+    unsafe { sys::esp_fill_random(bytes.as_mut_ptr().cast(), bytes.len()) };
+    bytes
+        .iter()
+        .map(|byte| char::from(ALPHABET[usize::from(*byte) % ALPHABET.len()]))
+        .collect()
+}
+
+impl Controller {
+    fn run_loop(&mut self, receiver: &Receiver<Command>) {
+        // SAFETY: a null handle is the task that calls the function.
+        unsafe { sys::esp_task_wdt_add(std::ptr::null_mut()) };
+        while !system::is_restart_requested() {
+            client::feed_watchdog();
+            match receiver.recv_timeout(TICK) {
+                Ok(command) => self.handle(command),
+                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {}
+            }
+            while let Ok(command) = receiver.try_recv() {
+                self.handle(command);
+            }
+            self.network.keep_connected();
+            self.tick_network();
+            self.tick_screen();
+            self.tick_minute();
+            self.tick_client();
+            self.tick_validation();
+            self.tick_maintenance();
+            if self.last_publish.elapsed() >= PUBLISH_INTERVAL {
+                self.publish();
+            }
+        }
+        // SAFETY: a null handle is the task that calls the function.
+        unsafe { sys::esp_task_wdt_delete(std::ptr::null_mut()) };
+    }
+
+    fn uptime(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    fn handle(&mut self, command: Command) {
+        match command {
+            Command::Button(event) => self.button(event),
+            Command::Screen(kind) => {
+                self.status_until =
+                    (kind == ScreenKind::Status).then(|| Instant::now() + STATUS_TIME);
+                if kind != ScreenKind::Status {
+                    self.selected = kind;
+                }
+            }
+            Command::Refresh => self.request_refresh(),
+            Command::Client(command) => self.client_command(command),
+            Command::Settings(settings, changes) => self.apply_settings(*settings, changes),
+            Command::SetupAccessPoint(open) => {
+                if open {
+                    self.open_setup_access_point();
+                } else {
+                    self.close_setup_access_point();
+                }
+            }
+            Command::Validated => {
+                self.store.set_auto_valid();
+                self.validation.is_valid = true;
+                self.validation.is_automatic = true;
+                if !self.client_running {
+                    self.client_running = true;
+                    self.next_display = Instant::now();
+                }
+                info!("The application is valid");
+            }
+        }
+    }
+
+    fn button(&mut self, event: Event) {
+        match event {
+            Event::Click => {
+                if self.status_until.take().is_none() {
+                    self.selected = match self.selected {
+                        ScreenKind::Server => ScreenKind::Clock,
+                        _ => ScreenKind::Server,
+                    };
+                }
+            }
+            Event::DoubleClick => {
+                self.status_until = None;
+                self.selected = ScreenKind::Server;
+                self.update_source = "button";
+                self.request_refresh();
+            }
+            Event::LongPress => {
+                if self.setup_access_point.is_some() {
+                    self.close_setup_access_point();
+                    self.status_until = None;
+                } else {
+                    self.open_setup_access_point();
+                    self.status_until = Some(Instant::now() + STATUS_TIME);
+                }
+            }
+        }
+    }
+
+    /// Asks for a new `/api/display` request, after the smallest gap
+    /// between 2 requests.
+    fn request_refresh(&mut self) {
+        let gap = Duration::from_secs(MIN_REQUEST_GAP_SECONDS);
+        let earliest = self
+            .last_request
+            .map_or_else(Instant::now, |time| time + gap);
+        self.next_display = earliest.max(Instant::now());
+    }
+
+    fn client_command(&mut self, command: ClientCommand) {
+        match command {
+            ClientCommand::Display => self.do_display(false),
+            ClientCommand::Image => {
+                self.selected = ScreenKind::Server;
+                self.status_until = None;
+                self.tick_screen();
+                if let Some(image) = self.client.pending.clone().or(self.client.current.clone()) {
+                    self.do_image(&image);
+                } else {
+                    self.last_error = Some("no image: send step=display first".to_owned());
+                }
+            }
+            ClientCommand::Run => {
+                self.client_running = true;
+                self.next_display = Instant::now();
+            }
+            ClientCommand::Pause => self.client_running = false,
+            ClientCommand::KeepDecoder(keep) => {
+                if let Err(cause) = self.client.set_keep_decoder(keep) {
+                    self.last_error = Some(format!("keep_decoder: {cause:#}"));
+                }
+            }
+        }
+    }
+
+    /// Logs an error for `/api/log`.
+    fn log_error(&mut self, text: String) {
+        let context = context(
+            &self.settings,
+            &self.network,
+            self.client.refresh_seconds,
+            self.update_source,
+        );
+        self.client
+            .log("error", text, &context, clock::unix_time().unwrap_or(0));
+    }
+
+    /// Sends `/api/display`. With `with_image`, also shows a new image
+    /// if the server screen is visible.
+    fn do_display(&mut self, with_image: bool) {
+        let now = Instant::now();
+        self.last_request = Some(now);
+        if !matches!(self.network.link(), Link::Station(_)) {
+            let delay = self.client.health.failure();
+            self.next_display = now + Duration::from_secs(delay);
+            self.last_error = Some("no Wi-Fi connection".to_owned());
+            return;
+        }
+        if Heap::internal().largest_block < LOW_MEMORY_BLOCK {
+            self.low_memory_cycles += 1;
+        } else {
+            self.low_memory_cycles = 0;
+        }
+        let context = context(
+            &self.settings,
+            &self.network,
+            self.client.refresh_seconds,
+            self.update_source,
+        );
+        let result = self.client.display(&context);
+        self.update_source = "timer";
+        match result {
+            Ok((outcome, credentials)) => {
+                if let Some((api_key, friendly_id)) = credentials {
+                    self.store.set_credentials(&api_key, &friendly_id);
+                }
+                self.client.health.success();
+                self.last_error = None;
+                self.next_display = now + Duration::from_secs(self.client.refresh_seconds);
+                self.last_request_text = Some(format!("{outcome:?}"));
+                match outcome {
+                    DisplayOutcome::NewImage(image) => {
+                        if with_image && self.visible == Some(ScreenKind::Server) {
+                            self.do_image(&image);
+                        }
+                    }
+                    DisplayOutcome::SameImage | DisplayOutcome::NoImage => {}
+                    DisplayOutcome::NotRegistered => {
+                        self.next_display = now + Duration::from_secs(SETUP_RETRY_SECONDS);
+                        self.server_message = vec![
+                            "larapaper does not".to_owned(),
+                            "know this device.".to_owned(),
+                            "Open Auto-Join, or".to_owned(),
+                            "add the device:".to_owned(),
+                            mac_text(),
+                        ];
+                        if self.client.current.is_none() {
+                            self.visible = None;
+                        }
+                    }
+                }
+            }
+            Err(cause) => {
+                let delay = self.client.health.failure();
+                self.next_display = now + Duration::from_secs(delay);
+                let text = format!("{cause:#}");
+                warn!("Display: {text}");
+                self.log_error(text.clone());
+                self.last_error = Some(text);
+                self.last_request_text = Some("error".to_owned());
+            }
+        }
+        self.client.close();
+    }
+
+    fn do_image(&mut self, image: &ImageRef) {
+        let Some(screen) = self.screen.as_mut() else {
+            return;
+        };
+        let now = Instant::now();
+        match self.client.show_image(screen, image) {
+            Ok(()) => {
+                self.client.health.success();
+                self.last_error = None;
+            }
+            Err(ImageError::Format(cause)) => {
+                let text = format!("{cause:#}");
+                self.server_message = vec![
+                    "The server image is".to_owned(),
+                    "not a PNG of".to_owned(),
+                    "240 x 240 pixels.".to_owned(),
+                ];
+                if self.client.current.is_none() {
+                    self.visible = None;
+                }
+                self.log_error(format!("image format: {text}"));
+                self.last_error = Some(format!("image format: {text}"));
+            }
+            Err(ImageError::Network(cause)) => {
+                let delay = self.client.health.failure();
+                self.next_image = now + Duration::from_secs(delay);
+                let text = format!("image download: {cause:#}");
+                self.log_error(text.clone());
+                self.last_error = Some(text);
+            }
+        }
+    }
+
+    fn tick_client(&mut self) {
+        if !self.client_running {
+            return;
+        }
+        let now = Instant::now();
+        if now >= self.next_display {
+            self.do_display(true);
+        } else if self.visible == Some(ScreenKind::Server)
+            && now >= self.next_image
+            && let Some(image) = self.client.pending.clone()
+        {
+            self.do_image(&image);
+        }
+    }
+
+    /// The screen that must be visible now.
+    fn wanted_screen(&self) -> ScreenKind {
+        if self.setup_access_point.is_some()
+            || self
+                .status_until
+                .is_some_and(|until| Instant::now() < until)
+        {
+            return ScreenKind::Status;
+        }
+        match self.selected {
+            ScreenKind::Server if self.client.health.is_offline() => ScreenKind::Clock,
+            other => other,
+        }
+    }
+
+    fn tick_screen(&mut self) {
+        if self
+            .status_until
+            .is_some_and(|until| Instant::now() >= until)
+        {
+            self.status_until = None;
+        }
+        let wanted = self.wanted_screen();
+        if self.visible == Some(wanted) {
+            return;
+        }
+        self.visible = Some(wanted);
+        let result = match wanted {
+            ScreenKind::Clock => {
+                let view = self.clock_view();
+                self.screen
+                    .as_mut()
+                    .map_or(Ok(()), |screen| screen.show_clock(&view, true))
+            }
+            ScreenKind::Status => {
+                let lines = self.status_lines();
+                self.screen
+                    .as_mut()
+                    .map_or(Ok(()), |screen| screen.show_lines("minicube", &lines))
+            }
+            ScreenKind::Server => {
+                let image = self.client.pending.clone().or(self.client.current.clone());
+                match image {
+                    // The display does not keep the image of another
+                    // screen: the client downloads it again.
+                    Some(image) if self.client_running => {
+                        self.client.current = None;
+                        self.client.pending = Some(image.clone());
+                        self.next_image = Instant::now();
+                        Ok(())
+                    }
+                    _ => {
+                        let lines = self.server_message.clone();
+                        self.screen
+                            .as_mut()
+                            .map_or(Ok(()), |screen| screen.show_lines("minicube", &lines))
+                    }
+                }
+            }
+        };
+        if let Err(cause) = result {
+            error!("Display: {cause:#}");
+            self.display_error = Some(format!("{cause:#}"));
+        }
+    }
+
+    fn clock_view(&self) -> ClockView {
+        let time = clock::local_time();
+        let status = if !matches!(self.network.link(), Link::Station(_)) {
+            "No Wi-Fi"
+        } else if self.client.health.is_offline() {
+            "Server offline"
+        } else {
+            ""
+        };
+        ClockView {
+            digits: time.map(|time| time.digits()),
+            date: time.map(|time| time.date_text()).unwrap_or_default(),
+            status: status.to_owned(),
+        }
+    }
+
+    fn status_lines(&self) -> Vec<String> {
+        let mut lines = vec![format!("Version {}", APP.version)];
+        match self.network.link() {
+            Link::Station(address) => {
+                lines.push(format!("Wi-Fi {}", self.settings.wifi_ssid));
+                lines.push(format!("IP {address}"));
+            }
+            _ => lines.push("No Wi-Fi connection".to_owned()),
+        }
+        let host = self
+            .settings
+            .server_url
+            .split("://")
+            .nth(1)
+            .unwrap_or(&self.settings.server_url);
+        lines.push(host.to_owned());
+        lines.push(match (&self.client.friendly_id, self.client.registered) {
+            (_, Some(false)) => "Not registered".to_owned(),
+            (Some(id), _) => format!("Device {id}"),
+            (None, _) => "Device not set up".to_owned(),
+        });
+        lines.push(if self.validation.is_valid {
+            "Firmware valid".to_owned()
+        } else {
+            "Firmware not valid".to_owned()
+        });
+        if let Some(access_point) = &self.setup_access_point {
+            lines.push(format!("Setup {SETUP_SSID}"));
+            lines.push(format!("Password {}", access_point.password));
+            let address = self
+                .network
+                .setup_access_point()
+                .map_or_else(|| "192.168.4.1".to_owned(), |address| address.to_string());
+            lines.push(format!("http://{address}/setup"));
+        }
+        lines
+    }
+
+    fn tick_minute(&mut self) {
+        let minute = clock::local_time().map(|time| time.minutes());
+        if self.last_minute == Some(minute) {
+            return;
+        }
+        self.last_minute = Some(minute);
+        let level = self.settings.schedule.level(minute);
+        if let Some(backlight) = &mut self.backlight
+            && let Err(cause) = backlight.set_level(level)
+        {
+            self.backlight_error = Some(format!("{cause:#}"));
+        }
+        if self.visible == Some(ScreenKind::Clock) {
+            let view = self.clock_view();
+            if let Some(screen) = &mut self.screen
+                && let Err(cause) = screen.show_clock(&view, false)
+            {
+                self.display_error = Some(format!("{cause:#}"));
+            }
+        }
+    }
+
+    fn tick_network(&mut self) {
+        let now = Instant::now();
+        if matches!(self.network.link(), Link::Station(_)) {
+            self.no_station_since = None;
+        } else if self.no_station_since.is_none() {
+            self.no_station_since = Some(now);
+        }
+        if let Some(access_point) = &self.setup_access_point {
+            if access_point.opened.elapsed() >= SETUP_OPEN_TIME {
+                self.close_setup_access_point();
+                if self.no_station_since.is_some() {
+                    self.no_station_since = Some(now);
+                }
+            }
+        } else if self
+            .no_station_since
+            .is_some_and(|since| since.elapsed() >= NO_STATION_TIME)
+        {
+            info!("No station connection: the setup access point opens");
+            self.open_setup_access_point();
+        }
+    }
+
+    fn open_setup_access_point(&mut self) {
+        let password = random_password();
+        match self.network.open_setup_access_point(SETUP_SSID, &password) {
+            Ok(()) => {
+                self.setup_access_point = Some(SetupAccessPoint {
+                    password,
+                    opened: Instant::now(),
+                });
+                // The status screen shows the password.
+                self.visible = None;
+            }
+            Err(cause) => {
+                error!("Setup access point: {cause:#}");
+                self.last_error = Some(format!("setup access point: {cause:#}"));
+            }
+        }
+    }
+
+    fn close_setup_access_point(&mut self) {
+        if self.setup_access_point.take().is_some()
+            && let Err(cause) = self.network.close_setup_access_point()
+        {
+            error!("Setup access point: {cause:#}");
+        }
+    }
+
+    fn apply_settings(&mut self, mut next: Settings, changes: Changes) {
+        let mut results = Vec::new();
+        if changes.wifi {
+            let credentials = Credentials {
+                ssid: next.wifi_ssid.clone(),
+                password: next.wifi_password.clone(),
+            };
+            client::feed_watchdog();
+            match self.network.change_station(&credentials) {
+                Ok(address) => {
+                    results.push(format!("Wi-Fi {}: connected, {address}", next.wifi_ssid));
+                    self.close_setup_access_point();
+                }
+                Err(cause) => {
+                    results.push(format!(
+                        "Wi-Fi {}: {cause:#}. The previous network stays.",
+                        next.wifi_ssid
+                    ));
+                    next.wifi_ssid.clone_from(&self.settings.wifi_ssid);
+                    next.wifi_password.clone_from(&self.settings.wifi_password);
+                }
+            }
+        }
+        if changes.server {
+            self.client.forget_credentials();
+            self.store.clear_credentials();
+            self.next_display = Instant::now();
+            results.push(format!("server {}", next.server_url));
+        }
+        if changes.clock {
+            self.clock.restart(&next.ntp_server, &next.time_zone);
+            self.last_minute = None;
+            results.push("clock".to_owned());
+        }
+        if changes.schedule {
+            self.last_minute = None;
+            results.push("backlight schedule".to_owned());
+        }
+        self.store.save_settings(&next);
+        self.settings = next;
+        self.settings_result = Some(results.join("; "));
+        state::lock(&self.shared).settings = Some(self.settings.clone());
+        self.visible = None;
+    }
+
+    fn tick_validation(&mut self) {
+        let validation = &mut self.validation;
+        if validation.is_valid
+            || validation.at_start != State::PendingVerify
+            || !validation.is_automatic
+            || self.started.elapsed() < VALIDATION_DELAY
+            || !matches!(self.network.link(), Link::Station(_))
+            || self.client.successes == 0
+            || self.client.health.failures() > 0
+        {
+            return;
+        }
+        match ota::mark_valid() {
+            Ok(()) => {
+                validation.is_valid = true;
+                info!("Automatic validation: the application is valid");
+            }
+            Err(cause) => {
+                error!("Automatic validation: {cause:#}");
+                self.last_error = Some(format!("automatic validation: {cause:#}"));
+            }
+        }
+    }
+
+    fn tick_maintenance(&mut self) {
+        if !self.crashes_cleared && self.uptime() >= STABLE_TIME {
+            boot::clear_crashes();
+            self.crashes_cleared = true;
+        }
+        if self.validation.is_valid && self.low_memory_cycles >= LOW_MEMORY_CYCLES {
+            warn!("The largest free block stays small: restart");
+            self.log_error("the largest free block stays small: restart".to_owned());
+            system::request_restart();
+        }
+    }
+
+    fn publish(&mut self) {
+        self.last_publish = Instant::now();
+        state::record_stack(&self.shared, "main");
+        let link = self.network.link();
+        let time = clock::local_time().map(|time| time.text());
+        let setup_access_point = self.setup_access_point.as_ref().map(|access_point| {
+            let address = self
+                .network
+                .setup_access_point()
+                .map_or_else(|| "-".to_owned(), |address| address.to_string());
+            format!(
+                "{SETUP_SSID}, password {}, http://{address}/setup",
+                access_point.password
+            )
+        });
+        let mut status = state::lock(&self.shared);
+        status.link = Some(link);
+        status.setup_access_point = setup_access_point;
+        status.validation = self.validation.text();
+        status.crashes = boot::crashes();
+        status.reset = boot::reset_text();
+        status.screen = self.visible;
+        status.selected_screen = Some(self.selected);
+        status.backlight = self.backlight.as_ref().map(Backlight::level);
+        status.display_error.clone_from(&self.display_error);
+        status.backlight_error.clone_from(&self.backlight_error);
+        status.store_error.clone_from(&self.store.error);
+        status.time = time;
+        status.client_running = self.client_running;
+        status.keep_decoder = self.client.keep_decoder();
+        status.friendly_id.clone_from(&self.client.friendly_id);
+        status.registered = self.client.registered;
+        status.last_request.clone_from(&self.last_request_text);
+        status.last_error.clone_from(&self.last_error);
+        status.refresh_seconds = self.client.refresh_seconds;
+        status.failures = self.client.health.failures();
+        status.image = self.client.current.as_ref().map(|image| image.name.clone());
+        status.pending_image = self.client.pending.as_ref().map(|image| image.name.clone());
+        status.ignored.clone_from(&self.client.ignored);
+        status.cycles = self.client.cycles;
+        status.heap_handshake = self.client.heap.request;
+        status.heap_image = self.client.heap.image;
+        status.heap_cycle_minimum = self.client.heap.all;
+        status.uptime_seconds = self.uptime().as_secs();
+        status.settings_result.clone_from(&self.settings_result);
+        if !self.store.is_open() && status.store_error.is_none() {
+            status.store_error = Some("the NVS is not open".to_owned());
+        }
+    }
+}

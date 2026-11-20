@@ -1,0 +1,30 @@
+# ESP-IDF settings of the minicube firmware only. The build reads this
+# file after firmware/sdkconfig.defaults (see PACKAGE_SDKCONFIG_DEFAULTS
+# in tools/src/minicube_tools/firmware_build.py).
+
+# Version in the application description. Keep it equal to the version
+# of minicube/Cargo.toml.
+CONFIG_APP_PROJECT_VER="0.2.0"
+
+# An image that minicube writes with /ota starts in the OTA state
+# "new": if this image does not mark itself as valid, the bootloader
+# goes back to minicube after a restart. With this option, esp_ota_begin
+# refuses to run while the running application is "pending verify":
+# the /ota endpoint of minicube answers 409 in this state.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
+# A task that stops (the main loop) causes a panic, then a restart. The
+# limit is more than the time limits of the HTTP client.
+CONFIG_ESP_TASK_WDT_PANIC=y
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=60
+
+# The official firmware and the bench run at 240 MHz. The default of
+# ESP-IDF is 160 MHz.
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+
+# The main loop does the TLS handshake of the HTTP client.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=20480
+
+# The common root certificates are sufficient: the chain of
+# example.com ends at ISRG Root X1 (test of 2026-11-20).
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN=y

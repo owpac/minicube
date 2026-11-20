@@ -1,7 +1,8 @@
 [package]
 name = "minicube"
-description = "Firmware for the GeekMagic Cube-Max"
-version.workspace = true
+description = "Firmware for the GeekMagic Cube-Max: a TRMNL client with internal screens"
+# Keep CONFIG_APP_PROJECT_VER of sdkconfig.defaults equal to this value.
+version = "0.2.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -12,6 +13,7 @@ embedded-graphics = "0.8.2"
 esp-idf-svc.workspace = true
 log.workspace = true
 minicube-device.workspace = true
+minicube-logic.workspace = true
 mipidsi = "0.10.0"
 profont = "0.7.0"
 
