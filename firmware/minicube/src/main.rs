@@ -109,9 +109,10 @@ fn run() -> Result<()> {
         thread::sleep(POLL_INTERVAL);
         network.keep_connected();
         // Copy the state: the lock must not stay during a driver call.
+        let link = network.link();
         let wanted = {
             let mut state = state::lock(&state);
-            state.link = network.link();
+            state.link = link;
             state.clone()
         };
         if let Some(backlight) = &mut backlight
