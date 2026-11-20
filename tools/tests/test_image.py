@@ -61,3 +61,13 @@ def test_load_firmware_image_refuses_another_file(tmp_path: Path) -> None:
 
     with pytest.raises(ImageFormatError, match="not an ESP32 image"):
         load_firmware_image(text_path)
+
+
+def test_load_firmware_image_ignores_padding_segments(
+    padded_image_path: Path,
+) -> None:
+    firmware_image = load_firmware_image(padded_image_path)
+
+    assert [segment.address for segment in firmware_image.segments] == [
+        0x3FFB_0000
+    ]

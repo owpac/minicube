@@ -50,9 +50,10 @@ def _print_image(image_path: Path, firmware_image: FirmwareImage) -> None:
 def _run_fetch(paths: ProjectPaths, group_names: Sequence[str]) -> int:
     groups = load_manifest(paths.manifest)
     selected_names = list(group_names) if group_names else list(groups)
+    unknown_names = [name for name in selected_names if name not in groups]
+    if unknown_names:
+        raise MinicubeError(f"Unknown download groups: {unknown_names!r}")
     for group_name in selected_names:
-        if group_name not in groups:
-            raise MinicubeError(f"Unknown download group: {group_name!r}")
         group = groups[group_name]
         print(f"{group.name}: {group.description}")
         for download in group.files:
@@ -96,6 +97,11 @@ def _run_ghidra_import(
 
     firmware_image = load_firmware_image(image_path)
     peripherals_script = paths.downloads / PERIPHERALS_LINKER_SCRIPT
+    if not peripherals_script.is_file():
+        raise MinicubeError(
+            f"{str(peripherals_script)!r} is missing. Run "
+            "`minicube-tools fetch soc` first."
+        )
     peripheral_symbols = parse_linker_symbols(
         peripherals_script.read_text(encoding="utf-8")
     )

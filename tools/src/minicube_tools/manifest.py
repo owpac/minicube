@@ -76,31 +76,60 @@ def load_manifest(manifest_path: Path) -> dict[str, DownloadGroup]:
     Raises:
         ManifestError: If a value of the manifest is not correct.
     """
-    with manifest_path.open("rb") as manifest_file:
-        manifest = tomllib.load(manifest_file)
+    try:
+        with manifest_path.open("rb") as manifest_file:
+            manifest = tomllib.load(manifest_file)
+    except tomllib.TOMLDecodeError as error:
+        raise ManifestError(
+            f"{str(manifest_path)!r} is not correct TOML: {error}"
+        ) from error
+    group_tables = manifest.get("groups", {})
+    if not isinstance(group_tables, dict):
+        raise ManifestError("'groups' must be a table.")
     groups: dict[str, DownloadGroup] = {}
-    for group_name, group_table in manifest.get("groups", {}).items():
+    for group_name, group_table in group_tables.items():
         groups[group_name] = _parse_group(group_name, group_table)
     return groups
 
 
-def _parse_group(
-    group_name: str,
-    group_table: dict[str, object],
-) -> DownloadGroup:
-    base_url = str(group_table["base_url"])
+def _required_text(table: dict[str, object], key: str, owner: str) -> str:
+    value = table.get(key)
+    if not isinstance(value, str):
+        raise ManifestError(f"{owner}: {key!r} must be a text value.")
+    return value
+
+
+def _check_destination(group_name: str, destination: Path) -> None:
+    # The destination must stay in the repository.
+    if destination.is_absolute() or ".." in destination.parts:
+        raise ManifestError(
+            f"Group {group_name!r}: the destination must be a relative "
+            f"path in the repository: {str(destination)!r}"
+        )
+
+
+def _parse_group(group_name: str, group_table: object) -> DownloadGroup:
+    owner = f"Group {group_name!r}"
+    if not isinstance(group_table, dict):
+        raise ManifestError(f"{owner}: the group must be a table.")
+    base_url = _required_text(group_table, "base_url", owner)
     _check_base_url(group_name, base_url)
+    destination = Path(_required_text(group_table, "destination", owner))
+    _check_destination(group_name, destination)
     file_tables = group_table.get("files", [])
     if not isinstance(file_tables, list):
-        raise ManifestError(f"Group {group_name!r}: 'files' must be a list.")
+        raise ManifestError(f"{owner}: 'files' must be a list.")
     files = tuple(
         _parse_file(group_name, file_table) for file_table in file_tables
     )
+    file_names = [download_file.file_name for download_file in files]
+    if len(set(file_names)) != len(file_names):
+        raise ManifestError(f"{owner}: 2 files have the same name.")
     return DownloadGroup(
         name=group_name,
         description=str(group_table.get("description", "")),
         base_url=base_url,
-        destination=Path(str(group_table["destination"])),
+        destination=destination,
         files=files,
     )
 
@@ -123,8 +152,11 @@ def _parse_file(group_name: str, file_table: object) -> DownloadFile:
         raise ManifestError(
             f"Group {group_name!r}: each file must be a table."
         )
-    path = str(file_table["path"])
-    sha256 = str(file_table["sha256"])
+    owner = f"Group {group_name!r}"
+    path = _required_text(file_table, "path", owner)
+    sha256 = _required_text(file_table, "sha256", owner)
+    if PurePosixPath(path).name in {"", ".", ".."}:
+        raise ManifestError(f"{owner}: incorrect file path {path!r}.")
     if SHA256_PATTERN.fullmatch(sha256) is None:
         raise ManifestError(
             f"Group {group_name!r}: incorrect SHA-256 for {path!r}: {sha256!r}"

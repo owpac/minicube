@@ -39,3 +39,16 @@ def firmware_image_path(tmp_path: Path, app_description_bytes: bytes) -> Path:
     image_path = tmp_path / "demo.bin"
     esptool_image.save(str(image_path))
     return image_path
+
+
+@pytest.fixture
+def padded_image_path(tmp_path: Path, app_description_bytes: bytes) -> Path:
+    esptool_image = ESP32FirmwareImage()
+    esptool_image.entrypoint = 0x4008_0004
+    esptool_image.segments = [
+        ELFSection(b".dram0.data", 0x3FFB_0000, app_description_bytes, 0),
+        ELFSection(b".padding", 0x0000_0000, bytes(16), 0),
+    ]
+    image_path = tmp_path / "padded.bin"
+    esptool_image.save(str(image_path))
+    return image_path

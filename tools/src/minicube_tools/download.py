@@ -2,6 +2,7 @@
 
 import hashlib
 import shutil
+import urllib.error
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
@@ -11,6 +12,7 @@ from minicube_tools.errors import MinicubeError
 
 __all__ = [
     "ChecksumError",
+    "DownloadError",
     "UrlOpener",
     "download_file",
     "open_https_url",
@@ -25,6 +27,10 @@ type UrlOpener = Callable[[str], BinaryIO]
 
 class ChecksumError(MinicubeError):
     """A downloaded file has an incorrect SHA-256."""
+
+
+class DownloadError(MinicubeError):
+    """A file cannot be downloaded."""
 
 
 def open_https_url(url: str) -> BinaryIO:
@@ -78,14 +84,19 @@ def download_file(
 
     Raises:
         ChecksumError: If the downloaded file has another SHA-256.
+        DownloadError: If the network or the server gives an error.
     """
     is_present = target_path.is_file()
     if is_present and sha256_of_file(target_path) == expected_sha256:
         return False
     target_path.parent.mkdir(parents=True, exist_ok=True)
     partial_path = target_path.with_name(f"{target_path.name}.part")
-    with open_url(url) as response, partial_path.open("wb") as output:
-        shutil.copyfileobj(response, output, CHUNK_SIZE_BYTES)
+    try:
+        with open_url(url) as response, partial_path.open("wb") as output:
+            shutil.copyfileobj(response, output, CHUNK_SIZE_BYTES)
+    except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+        partial_path.unlink(missing_ok=True)
+        raise DownloadError(f"Cannot download {url!r}: {error}") from error
     actual_sha256 = sha256_of_file(partial_path)
     if actual_sha256 != expected_sha256:
         partial_path.unlink()

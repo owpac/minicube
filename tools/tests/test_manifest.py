@@ -79,3 +79,48 @@ sha256 = "ABC"
 
     with pytest.raises(ManifestError, match="incorrect SHA-256"):
         load_manifest(manifest_path)
+
+
+@pytest.mark.parametrize(
+    ("manifest_text", "message"),
+    [
+        ("[groups.vendor\n", "not correct TOML"),
+        (
+            '[groups.vendor]\nbase_url = "https://example.com/"\n',
+            "'destination' must be a text value",
+        ),
+        (
+            '[groups.vendor]\nbase_url = "https://example.com/"\n'
+            'destination = "/tmp/outside"\n',
+            "relative path in the repository",
+        ),
+        (
+            '[groups.vendor]\nbase_url = "https://example.com/"\n'
+            'destination = "work/../.."\n',
+            "relative path in the repository",
+        ),
+        (
+            '[groups.vendor]\nbase_url = "https://example.com/"\n'
+            'destination = "work"\n'
+            f'[[groups.vendor.files]]\npath = "a/f.bin"\n'
+            f'sha256 = "{VALID_SHA256}"\n'
+            f'[[groups.vendor.files]]\npath = "b/f.bin"\n'
+            f'sha256 = "{VALID_SHA256}"\n',
+            "same name",
+        ),
+    ],
+    ids=[
+        "incorrect-toml",
+        "missing-destination",
+        "absolute-destination",
+        "parent-destination",
+        "same-file-name",
+    ],
+)
+def test_load_manifest_refuses_an_incorrect_manifest(
+    tmp_path: Path, manifest_text: str, message: str
+) -> None:
+    manifest_path = _write_manifest(tmp_path, manifest_text)
+
+    with pytest.raises(ManifestError, match=message):
+        load_manifest(manifest_path)

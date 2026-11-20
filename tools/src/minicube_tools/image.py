@@ -28,6 +28,10 @@ APP_DESCRIPTION_MAGIC = 0xABCD5432
 # esp_app_desc_t of ESP-IDF v4.4 (components/esp_app_format), 256 bytes.
 APP_DESCRIPTION_FORMAT = "<II8x32s32s16s16s32s32s80x"
 APP_DESCRIPTION_SIZE_BYTES = struct.calcsize(APP_DESCRIPTION_FORMAT)
+# esptool adds padding segments with the load address 0, to align the
+# flash segments on the 64 KB pages of the cache. The CPU never loads
+# them.
+PADDING_SEGMENT_ADDRESS = 0
 
 
 class ImageFormatError(MinicubeError):
@@ -176,6 +180,7 @@ def load_firmware_image(image_path: Path) -> FirmwareImage:
             region=find_region(esptool_segment.addr),
         )
         for esptool_segment in esptool_image.segments
+        if esptool_segment.addr != PADDING_SEGMENT_ADDRESS
     )
     if not segments:
         raise ImageFormatError(f"{str(image_path)!r} has no segment.")
