@@ -1,0 +1,17 @@
+# Tools and environment of minicube.
+#
+# mise installs Java and Python. The other downloads and caches of this
+# project stay in the repository: .tools/ for the tools, work/ for the
+# data. To remove all of them, remove these 2 folders, then run
+# `mise prune`.
+
+[tools]
+# Ghidra 12.2 needs Java 25 or a later version.
+java = "temurin-25"
+# JPype1 (used by PyGhidra) has no wheel for Python 3.15.
+python = "3.14"
+
+[env]
+UV_CACHE_DIR = "{{config_root}}/.tools/uv-cache"
+UV_PYTHON_DOWNLOADS = "never"
+MINICUBE_ROOT = "{{config_root}}"

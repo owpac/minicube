@@ -1,0 +1,21 @@
+# Local tools and caches (JDK, Ghidra, uv cache, Rust toolchain).
+/.tools/
+
+# Local data: vendor files, flash dumps, decompiler output.
+# The vendor files have no license. The flash dumps contain the Wi-Fi
+# password and the API keys of the device. Never commit them.
+/work/
+
+# Python
+__pycache__/
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Rust
+target/
+.embuild/
+
+# macOS
+.DS_Store
