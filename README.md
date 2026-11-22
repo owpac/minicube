@@ -13,8 +13,10 @@ GeekMagic publishes only binaries of its firmware ([GeekMagicClock/Cube-Max](htt
 3. Done: a first minicube firmware that shows text on the display. On 2026-11-20, the test on the device confirmed the display, the backlight and the touch pad.
 4. Done: the [bench firmware](#bench-firmware) measured the limits of the device ([performance.md](docs/performance.md)): no PSRAM, 149 KiB of free RAM, a download speed of approximately 400 KiB/s, and the decode times of JPEG, PNG, GIF and MJPEG.
 5. Done: the owner selected path A: still PNG images from a larapaper server, as a TRMNL device ([larapaper.md](docs/larapaper.md)).
-6. Done: the [minicube firmware](#minicube-firmware) 0.2.1, a TRMNL client of larapaper with a clock screen ([minicube-firmware.md](docs/minicube-firmware.md)). On 2026-11-20, it became the permanent firmware of the device. The official firmware stays in app0 as a backup.
-7. Next: the Monitor screen (AIDA64), a device token, and the study of an own server.
+6. Done: the [minicube firmware](#minicube-firmware) 0.2.1, a TRMNL client of larapaper with a clock screen ([minicube-firmware.md](docs/minicube-firmware.md)). On 2026-11-20, it became the permanent firmware of the device.
+7. Done: the server marbre replaces larapaper (separate repository `owpac/marbre`).
+8. Done: the minicube firmware 0.4.3 plays the GIF files of marbre from a cache in LittleFS, and installs the firmware updates of marbre. Its image has no Wi-Fi network and no server. Since 2026-11-22, the device has no official firmware: the 2 application partitions hold minicube.
+9. Next: the Monitor screen (AIDA64), a device token, and a CI that builds the images.
 
 ## Folders
 
@@ -59,6 +61,8 @@ mise exec -- uv run --project tools minicube-tools info work/vendor/FW_Cube-Max_
 
 The rescue firmware is a small Rust application (`firmware/rescue/`, `esp-idf-svc`). You install it with the page `/update` of the official firmware. It gives an HTTP server to read the full flash, and to go back to the official firmware.
 
+Since 2026-11-22, the device has no official firmware. Install the rescue and bench firmwares with `/ota` of minicube: they stay "pending verify", thus a restart starts minicube again. A later change removes these 2 firmwares.
+
 The [minicube firmware](#minicube-firmware) and the [bench firmware](#bench-firmware) use the same toolchain and the same build command. The 3 firmwares share the library `firmware/device/` (Wi-Fi, HTTP server, OTA, report, flash endpoints, PNG decoder) and the ESP-IDF configuration `firmware/sdkconfig.defaults`. The rescue and bench firmwares obey the [safety rules](#safety) of this section. The minicube firmware has its own rules: it writes its NVS namespace and marks itself as valid ([minicube-firmware.md](docs/minicube-firmware.md)).
 
 ### Rust toolchain
@@ -82,14 +86,14 @@ Each Rust command runs with `HOME=.tools/home`. Thus rustup, espup, cargo and ES
 
 ### Build
 
-Copy `/.sys/config.json` from the device to `work/device/http/.sys/config.json` first. The build reads the Wi-Fi name (key `a`) and the Wi-Fi password (key `p`) from this file, and puts them in the firmware.
+The rescue and bench firmwares have no settings in the NVS: their build puts the Wi-Fi network of the device in the image. Copy `/.sys/config.json` from the device to `work/device/http/.sys/config.json` first. The build reads the Wi-Fi name (key `a`) and the Wi-Fi password (key `p`) from this file. The image of the minicube firmware never contains the Wi-Fi network: the device keeps it in its NVS.
 
 ```sh
 mise exec -- uv run --project tools minicube-tools firmware build minicube-rescue
 mise exec -- uv run --project tools minicube-tools info work/firmware/minicube-rescue.bin
 ```
 
-`firmware build` takes the name of a package: `minicube-rescue`, `minicube` or `minicube-bench`. The OTA image is `work/firmware/<package>.bin`. The build output (`work/firmware/target/`) and the image contain the Wi-Fi password: do not publish them.
+`firmware build` takes the name of a package: `minicube-rescue`, `minicube` or `minicube-bench`. The OTA image is `work/firmware/<package>.bin`. The build output (`work/firmware/target/`) and the images of the rescue and bench firmwares contain the Wi-Fi password: do not publish them.
 
 `info` shows the same project name (`libespidf`) and the same version for all the packages. Use the SHA-256 to identify an image.
 
@@ -100,11 +104,13 @@ mise exec -- uv run --project tools minicube-tools rust run -- cargo fmt --check
 mise exec -- uv run --project tools minicube-tools rust run -- cargo clippy --release --workspace -- -D warnings
 ```
 
+`rust run` uses the shared target folder and the shared ESP-IDF settings. The minicube package needs its own settings and its LittleFS component: `cargo clippy` of `rust run` does not compile it. Use `firmware build minicube` to check it.
+
 ### Behavior
 
 1. The firmware writes its log to UART0 (115200 baud).
 2. It connects to the Wi-Fi network of the build.
-3. If it does not connect in 30 s, it starts the access point `minicube-rescue` (WPA2, password `minicube-rescue`). Its address is then `http://192.168.4.1/`.
+3. If it does not connect in 30 s, it starts the access point `minicube-rescue` (WPA2, password `minicube-rescue`). Its address is then `http://192.168.71.1/` (default of `esp-idf-svc`).
 4. It starts an HTTP server on port 80.
 
 | Endpoint | Result |
@@ -136,21 +142,21 @@ curl -X POST --data-binary @work/vendor/FW_Cube-Max_V3.3.45EN.bin 'http://<addre
 
 ## minicube firmware
 
-The minicube firmware (`firmware/minicube/`, version 0.2.1) is the permanent firmware of the device. It gets 240 x 240 PNG images from larapaper with the TRMNL BYOS protocol (HTTPS), and it shows a clock. [minicube-firmware.md](docs/minicube-firmware.md) gives the behavior, the settings, the endpoints, the validation, the safe mode and the tests on the device.
+The minicube firmware (`firmware/minicube/`, version 0.4.3) is the permanent firmware of the device. It gets 240 x 240 PNG images and GIF files from marbre with the TRMNL BYOS protocol and the extensions of marbre (HTTPS), it installs the firmware updates of marbre, and it shows a clock. [minicube-firmware.md](docs/minicube-firmware.md) gives the behavior, the settings, the endpoints, the validation, the updates, the safe mode and the tests on the device.
 
 ```sh
 mise exec -- uv run --project tools minicube-tools rust run -- cargo test -p minicube-logic --target aarch64-apple-darwin
 mise exec -- uv run --project tools minicube-tools firmware build minicube
-curl -sS -o /dev/null -w '%{http_code}\n' -F "firmware=@work/firmware/minicube.bin" http://<address>/update
+curl -sS -X POST --data-binary @work/firmware/minicube.bin -w '%{http_code}\n' 'http://<address>/ota?confirm=yes'
 ```
 
-The build writes the Wi-Fi network of the device into the image, as for the rescue firmware. At the first start, the firmware copies this network to its NVS namespace.
+The image is general: it has no Wi-Fi network and no server. A new device opens the access point `minicube-setup`: its page `/setup` receives the Wi-Fi network and the URL of the server. An update keeps the settings of the NVS.
 
 Important points:
 
-- After an installation, the firmware is "pending verify": a restart or a power cut starts the previous firmware. Send `POST /validate?confirm=yes` only after a long test (2 hours or more) with a stable heap in `GET /`.
-- After the validation, the bootloader does not go back to the official firmware by itself. After 3 abnormal restarts in a row, the firmware starts in a safe mode with only Wi-Fi, `/ota`, `/reboot` and `/boot-official`.
-- The official firmware stays in app0 as a backup: `POST /boot-official?confirm=yes` starts it. Install the next versions with `/update` of the official firmware. An update with `/ota` of minicube writes app0.
+- After an installation, the firmware is "pending verify": a restart or a power cut starts the previous firmware. The next versions validate themselves after 2 min, with a correct cycle and an image on the display. If a version is not valid after 15 min, it goes back to the previous version.
+- After 3 abnormal restarts in a row, the firmware starts in a safe mode with only Wi-Fi (network of the NVS, then the access point `minicube-rescue`), `/ota`, `/reboot` and `/boot-official`.
+- The normal method of update is marbre: the user selects a version on the device page. The other method is `/ota` of minicube.
 - The endpoints have no token yet. Use the firmware only on a network that you trust.
 
 ## Bench firmware

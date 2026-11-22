@@ -30,6 +30,8 @@ The minicube firmware 0.2.0 confirmed path A with HTTPS on the device: during th
 
 Small animations with flat colors are possible: a 240 x 240 GIF of this type plays at 18.0 frames/s from RAM and at 13.5 frames/s from the stream. Thus a later version of path A can add short flat animations. The decision rule does not use this result.
 
+Since version 0.3.0 (2026-11-22), the minicube firmware keeps the GIF files of marbre in LittleFS, and plays them from the flash, without the network (see [GIF from the flash](#gif-from-the-flash)).
+
 ## Results
 
 ### Chip and memory
@@ -113,6 +115,19 @@ The bench decodes GIF with the crate gif 0.13 (indexed output, strips of 16 rows
 
 - Without the network wait, a photo frame takes 111 ms: (10 312 ms - 5 315 ms) / 45 frames.
 - The flat file and the photo file of 45 frames cannot stay in RAM.
+
+### GIF from the flash
+
+The minicube firmware 0.4.0 measured the animation of marbre on the device (2026-11-22). The file comes from ffmpeg and `gifsicle -O3`: 759 620 bytes, 68 frames, 15 frames/s, one global palette, frames that cover only the changed rectangle, with a transparent index. The firmware reads the file from LittleFS, composes each frame in a canvas of palette indexes (57 600 bytes), and sends only the changed area to the display.
+
+| Measure | Value |
+|---------|-------|
+| Time to decode and show one frame | 62 ms on average, 70 ms at most |
+| Real speed of a loop | 15.0 frames/s (the speed of the file) |
+| Smallest free internal RAM after a frame | 65.4 KiB (largest block 52 KiB) |
+
+- The file and the speed of the frames do not depend on the network: the device downloads the file one time.
+- A frame of this file takes 62 ms, thus the limit of 15 frames/s of the model `minicube` in marbre is near the limit of the device for this content. The firmware gives the real speed of each file to marbre (header `Animation-Stats`).
 
 ### MJPEG
 

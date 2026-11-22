@@ -1,16 +1,18 @@
 # minicube firmware
 
-The minicube firmware (`firmware/minicube/`, version 0.2.1) is the permanent firmware of the Cube-Max. It is a TRMNL client of a larapaper server (path A, see [larapaper.md](larapaper.md) and [performance.md](performance.md)). It also has internal screens: the clock now, and the Monitor screen (AIDA64) in a later task.
+The minicube firmware (`firmware/minicube/`, version 0.4.3) is the permanent firmware of the Cube-Max. It is a TRMNL client of a marbre server, with the extensions of marbre: GIF files and firmware updates (`docs/protocol.md` of marbre). It also works with larapaper, with PNG images only (path A, see [larapaper.md](larapaper.md) and [performance.md](performance.md)). It also has internal screens: the clock now, and the Monitor screen (AIDA64) in a later task.
 
-This file gives the behavior, the settings, the endpoints, the validation, the safe mode, and the results of the tests on the device (2026-11-20).
+The image of the firmware is general: it has no Wi-Fi network and no server. The device keeps these settings in its NVS (see [Configuration of a new device](#configuration-of-a-new-device)).
+
+This file gives the behavior, the settings, the endpoints, the validation, the updates, the safe mode, and the results of the tests on the device (2026-11-20 and 2026-11-22).
 
 ## Parts of the code
 
 | Crate | Contents |
 |-------|----------|
-| `firmware/minicube` | The firmware: start, screens, client, endpoints, validation, safe mode |
-| `firmware/logic` (`minicube-logic`) | Code without ESP-IDF, with tests on the computer: TRMNL messages, retry times, touch pad events, night schedule, form decode, settings, rule of the safe mode |
-| `firmware/device` (`minicube-device`) | Code that the 3 firmwares share: Wi-Fi, HTTP server, OTA, report, PNG decoder, heap functions |
+| `firmware/minicube` | The firmware: start, screens, client, GIF cache and player, firmware updates, endpoints, validation, safe mode |
+| `firmware/logic` (`minicube-logic`) | Code without ESP-IDF, with tests on the computer: TRMNL messages and the extensions of marbre, composition of the GIF frames, rules of the cache, check of a firmware image, retry times, touch pad events, night schedule, form decode, settings, rules of the safe mode and of the validation limit |
+| `firmware/device` (`minicube-device`) | Code that the 3 firmwares share: Wi-Fi, HTTP server, OTA with the SHA-256 check, report, PNG decoder, heap functions |
 
 Run the tests of `minicube-logic` on the computer:
 
@@ -18,7 +20,7 @@ Run the tests of `minicube-logic` on the computer:
 mise exec -- uv run --project tools minicube-tools rust run -- cargo test -p minicube-logic --target aarch64-apple-darwin
 ```
 
-The minicube firmware has its own ESP-IDF settings (`firmware/minicube/sdkconfig.defaults`) and its own target folder (`work/firmware/target-minicube/`):
+The minicube firmware has its own ESP-IDF settings (`firmware/minicube/sdkconfig.defaults`), its own target folder (`work/firmware/target-minicube/`), and the ESP-IDF component `joltwallet/littlefs` (`firmware/minicube/Cargo.toml`, version in `firmware/components_esp32.lock`). The build command gives `ESP_IDF_SYS_ROOT_CRATE=minicube` and `CARGO_WORKSPACE_DIR=firmware`: without these 2 values, esp-idf-sys does not find the component. The settings are:
 
 - `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`: an image that minicube writes starts in the OTA state "new". If this image does not mark itself as valid, the bootloader goes back to the previous image.
 - `CONFIG_ESP_TASK_WDT_PANIC=y` with 60 s: a blocked main loop causes a panic, then a restart.
@@ -32,11 +34,13 @@ The rescue and bench firmwares keep the rollback option off. With this option, E
 
 1. The firmware reads a record in the RTC memory (section `.rtc_noinit`, address `0x50000000`). After 3 abnormal restarts in a row, it starts in the [safe mode](#safe-mode).
 2. It opens the NVS namespace `minicube`, and reads the trace of the previous start (see [Trace of the start](#trace-of-the-start)).
-3. At the first start, the namespace has no settings. The firmware writes the Wi-Fi network of the build and the defaults.
+3. At the first start, the namespace has no settings. The firmware writes the defaults, without a Wi-Fi network and without a server.
 4. It starts the backlight and the display. The display shows the version and the Wi-Fi network.
 5. It joins the Wi-Fi network. The first attempt takes 30 s at most. If it fails, the station continues to try each 10 s.
 6. It starts SNTP, the HTTP server and the touch pad.
-7. The main loop starts. If the application is "pending verify" and has not had a manual validation, the TRMNL client stays paused.
+7. If the settings have no Wi-Fi network or no server, the setup access point opens (see [Configuration of a new device](#configuration-of-a-new-device)).
+8. If the application is valid, the firmware mounts the [GIF cache](#gif-files).
+9. The main loop starts. If the application is "pending verify" and has not had a manual validation, the TRMNL client stays paused.
 
 The firmware never erases the NVS partition. The partition also holds the data of the official firmware (namespaces `misc`, `nvs.net80211`, `phy`, `dhcp_state`). If the partition does not open, the firmware keeps its settings in RAM, and `GET /` gives the error.
 
@@ -44,7 +48,7 @@ The firmware never erases the NVS partition. The partition also holds the data o
 
 | Screen | Contents |
 |--------|----------|
-| Server | The last image of larapaper (PNG, 240 x 240). Without an image, a text: for example "Waiting for the server image" or "larapaper does not know this device". |
+| Server | The last image of the server: a PNG image (240 x 240), or a GIF file in a loop. Without an image, a text: for example "Waiting for the server image" or "The server does not know this device". |
 | Clock | Hours and minutes in large seven-segment digits, the date, and a status line ("No Wi-Fi", "Server offline"). Without the NTP time, `--:--`. |
 | Status | Version, Wi-Fi network and IP address, server, device ID, validation state, and the setup access point (name, password, URL) when it is open. |
 
@@ -53,7 +57,7 @@ The screen changes only with the touch pad or the endpoint `/screen`. Exceptions
 - If the server has 3 errors in a row, the device shows the clock. When the server answers again, the server screen comes back.
 - While the setup access point is open, the device shows the status screen.
 
-The display keeps an image only while it shows it. Thus a change to the server screen downloads the image again.
+The display keeps an image only while it shows it. Thus a change to the server screen downloads a PNG image again. A GIF file comes again from the cache, without a download.
 
 ## Touch pad
 
@@ -69,29 +73,46 @@ A click gives its event 500 ms after the end of the touch: the decoder waits for
 
 ## TRMNL client
 
-The client uses the TRMNL BYOS protocol of larapaper, with HTTPS (`crt_bundle_attach`, common root certificates). It uses one TLS connection at a time. The image has the same host as the API, thus the client uses the connection of `/api/display` again for the image.
+The client uses the TRMNL BYOS protocol, with the extensions of marbre, over HTTPS (`crt_bundle_attach`, common root certificates). It uses one TLS connection at a time. The image and the firmware have the same host as the API, thus the client uses the connection of `/api/display` again for them.
 
 ### Cycle
 
 1. If the client has no API key, it sends `GET /api/setup` with the headers `ID` (MAC address) and `model-id: minicube`. It keeps the API key and the friendly ID in the NVS.
-2. It sends `GET /api/display`, with the headers `ID`, `Access-Token`, `FW-Version`, `Model`, `Width`, `Height`, `RSSI`, `Refresh-Rate`, `Update-Source` and `Reset-Reason`.
-3. If `filename` changes and the server screen is visible, it downloads the image and decodes it during the download. The decoder sends strips of 16 rows to the display. The file never stays in RAM.
-4. It waits `refresh_rate` seconds (15 s to 3600 s), then it starts again.
+2. It sends `GET /api/display`, with the headers `ID`, `Access-Token`, `FW-Version`, `Model`, `Width`, `Height`, `RSSI`, `Refresh-Rate`, `Update-Source`, `Reset-Reason`, and the [headers of the extensions](#headers-of-the-extensions).
+3. If the response gives a firmware update, the client installs it (see [Updates from the server](#updates-from-the-server)).
+4. If `filename` changes and the server screen is visible:
+   - A PNG image (no `image_type`, or another type than `image/gif`): the client downloads it and decodes it during the download. The decoder sends strips of 16 rows to the display. The file never stays in RAM.
+   - A GIF file (`image_type: image/gif`): the client downloads it into the cache, then the player shows it (see [GIF files](#gif-files)).
+5. It waits `refresh_rate` seconds (15 s to 3600 s), then it starts again.
 
-The client sends `POST /api/log` on the open connection after a correct `/api/display`. The log entries are the errors since the last request, with the free heap and the largest free block. The device keeps up to 8 entries in RAM, not in the NVS.
+The client sends `POST /api/log` on the open connection after a correct `/api/display`. The log entries are the errors since the last request, and the speed of the first loop of each GIF file, with the free heap and the largest free block. The device keeps up to 8 entries in RAM, not in the NVS.
+
+### Headers of the extensions
+
+| Header | Value |
+|--------|-------|
+| `Capabilities` | `gif` if the GIF cache works, `ota` if the application is valid. Without capability, the client does not send the header. |
+| `Max-Image-Bytes` | 262144: the largest PNG file. |
+| `Max-Animation-Bytes` | The largest GIF file of the cache: (size of LittleFS - 256 KiB) / 2, thus 1 802 240 on the Cube-Max. Only if the cache works. |
+| `Max-Firmware-Bytes` | The size of the other application partition: 2 228 224 on the Cube-Max. |
+| `Animation-Stats` | The measured speed of the last complete loop of a GIF file: `filename=<name>; frames=<count>; frame_ms=<average time>; max_frame_ms=<largest time>; fps=<frames for each second>`. Only after a loop. |
+
+The firmware sends the headers with `/api/setup` and `/api/display`. The 3 limits are exact limits of the firmware: above them, the firmware refuses the file. The speed of a GIF file depends on its content, thus the firmware measures it. marbre uses these headers to adapt the model of the device and its GIF files.
 
 ### Errors
 
 | Event | Result |
 |-------|--------|
 | No Wi-Fi, network error, HTTP status other than 200 and 404 | The current image stays. Next attempt after 30 s, 60 s, 120 s, 300 s, then each 900 s. After 3 errors in a row, the clock screen. |
-| `/api/display` or `/api/setup` gives 404 with the JSON body of larapaper | larapaper does not know the device. The API key stays. The next cycle sends `/api/setup` first, then `/api/display`, each 60 s. |
-| 404 without the JSON body of larapaper | A server error (for example a proxy in front of a stopped larapaper) |
-| Image download error | The client downloads the same `image_url` again, with the same retry times. A new `/api/display` request would change the playlist. |
-| The image is not a PNG of 240 x 240 pixels, or the PNG is not correct | The client does not download this `filename` again. The server screen shows a message. For example, larapaper sends `setup-logo.bmp` (800 x 480) without a playlist. |
-| `update_firmware`, `reset_firmware` | The client ignores them, and `GET /` shows them. |
+| `/api/display` or `/api/setup` gives 404 with a JSON body with `message` | The server does not know the device. The API key stays. The next cycle sends `/api/setup` first, then `/api/display`, each 60 s. |
+| 404 without a JSON body with `message` | A server error (for example a proxy in front of a stopped server) |
+| Image download error | The client downloads the same `image_url` again, with the same retry times. A new `/api/display` request would change the playlist. A GIF file on the display continues during the new attempts. |
+| The SHA-256 of a GIF file is not `image_sha256` | A download error: the client downloads the file again. |
+| The image is not a PNG of 240 x 240 pixels, or the PNG is not correct. A GIF file without a correct `image_sha256`, larger than `Max-Animation-Bytes`, or that the player refuses. | The client does not download this `filename` again, and removes the GIF file from the cache. The server screen shows a message. For example, larapaper sends `setup-logo.bmp` (800 x 480) without a playlist. |
+| `update_firmware` without a correct `firmware_url`, `firmware_version` or `firmware_sha256` | The client ignores the update, and `GET /` shows the error. |
+| `reset_firmware` | The client ignores it, and `GET /` shows it. |
 
-Each `/api/display` request advances the playlist of larapaper. Thus the client sends at most one request each 5 s. larapaper accepts 60 requests in 1 minute for all the devices.
+Each `/api/display` request can advance the playlist of the server. Thus the client sends at most one request each 5 s. marbre and larapaper accept 60 requests in 1 minute.
 
 ### PNG decoder
 
@@ -99,19 +120,51 @@ The decoder (`firmware/device/src/png.rs`) has a window of 32 KiB, the inflate s
 
 The client allocates the decoder buffers after the TLS handshake, and frees them after each image. The other choice, buffers allocated one time, gave 12 KiB less free RAM (see [Measurements](#measurements-on-the-device)).
 
+## GIF files
+
+### Cache
+
+The cache keeps the GIF files in LittleFS, on the partition `spiffs` (3 776 KiB). The official firmware kept its settings and its web pages in this partition.
+
+- The firmware mounts the cache only when the application is valid. Before the validation, the previous firmware can need the data of the partition. Without the cache, the firmware does not send `gif`, and marbre sends the first frame of an animation as a PNG image.
+- At the first mount, the partition has no file `/.minicube`. The firmware formats the partition (138 ms on the device: LittleFS writes only its superblock), then writes this file.
+- Each file has the name `/gif/<key>.gif`. The key is the first 32 hexadecimal characters of `image_sha256`. The name of a file of marbre changes only when its content changes, thus the key also identifies `filename`.
+- A download goes to a temporary file. The firmware computes the SHA-256 during the download, compares it with `image_sha256`, then renames the file. A cut download leaves no wrong file.
+- The largest GIF file is (size - 256 KiB) / 2: 1 760 KiB. Thus the cache can keep the file on the display and a new file. Before a download, the cache removes the least recently used files, never the file on the display, until 256 KiB stay free with the new file.
+- After an error of LittleFS, the firmware does not send `gif` any more.
+- `POST /cache?confirm=yes&clear=yes` removes all the GIF files.
+
+### Player
+
+The display has no frame buffer that the firmware can read, and the RAM cannot hold a frame in RGB565 (115 KB). Thus the player composes each frame in a canvas of palette indexes: 1 byte for each pixel, 57 600 bytes in bands of 16 rows. It sends only the changed area to the display, in strips of RGB565 pixels.
+
+The GIF files of marbre (ffmpeg with `palettegen=stats_mode=diff` and `paletteuse=diff_mode=rectangle`, then `gifsicle -O3`) have one global palette, frames that cover only the changed rectangle, and a transparent index for the pixels that do not change. The player accepts:
+
+- frames with a position and a transparent index;
+- the disposal methods none, keep and background. The disposal "previous" needs a copy of the canvas: the player keeps the frame, as "keep", and `GET /` counts these frames;
+- interlaced frames.
+
+The player refuses a file with a local palette, a screen of another size than 240 x 240, or a frame out of the screen. On the computer, the frames of 12 GIF files of the marbre pipeline were identical to the frames of Pillow.
+
+- The player needs approximately 105 KiB of RAM: the canvas, the decoder (crate `gif` 0.13, input buffer of 8 KiB and LZW tables), and the strip of the client. Thus the firmware stops the player before each network request, and starts it again at the first frame after the request.
+- The frames follow a fixed schedule: the time of a frame comes from the planned time of the previous frame and its delay. A delay of less than 20 ms becomes 100 ms, as in the browsers. If the player is late by more than 250 ms, the schedule starts again.
+- The file loops without end.
+- The first frame on the display counts for the automatic validation, as a PNG image.
+- The player shows the GIF file only on the server screen. After 3 errors of the server, the device shows the clock, as for a PNG image.
+
 ## Settings
 
 The firmware keeps its settings in the NVS namespace `minicube`. It writes a key only if its value changes.
 
 | Key | Contents | Default |
 |-----|----------|---------|
-| `wifi_ssid`, `wifi_pass` | Wi-Fi network | Values of the build (`work/device/http/.sys/config.json`) |
-| `server_url` | URL of larapaper | `https://example.com` |
+| `wifi_ssid`, `wifi_pass` | Wi-Fi network | none |
+| `server_url` | URL of the server, for example `https://example.com` | none |
 | `tz` | Time zone, POSIX format | `CET-1CEST,M3.5.0,M10.5.0/3` (Europe/Paris) |
 | `ntp_server` | First NTP server | `pool.ntp.org` |
 | `day_level`, `night_level` | Backlight level, 0 to 255 | 255, 20 |
 | `night_start`, `night_end` | Night period, minutes after midnight | 22:00, 07:00 |
-| `api_key`, `friendly_id` | Credentials of larapaper | From `/api/setup` |
+| `api_key`, `friendly_id` | Credentials of the server | From `/api/setup` |
 | `auto_valid` | 1 after the first manual validation | none |
 | `boot_stage`, `last_fault` | [Trace of the start](#trace-of-the-start) | none |
 
@@ -130,7 +183,22 @@ curl -X POST --data 'confirm=yes&night_start=23:00&night_level=10' http://<addre
 
 Touch the pad for 5 s, or send `POST /setup-ap?confirm=yes&open=1`. The access point `minicube-setup` opens beside the station, with WPA2 and a random password of 8 characters. The status screen shows the password and the URL (`http://192.168.71.1/setup`). The page `/setup` sends the Wi-Fi network and the server URL to `/config`.
 
-The access point also opens without a touch, after 10 min without a station connection. It closes after 15 min, or after a correct change of the Wi-Fi network. While the access point is open, the station does not try to connect: a scan of the station changes the channel of the access point.
+The access point also opens without a touch, after 10 min without a station connection, and at the start if the settings have no Wi-Fi network or no server. It closes after 15 min, or after a correct change of the Wi-Fi network. It stays open while the settings have no Wi-Fi network or no server. While the access point is open, the station does not try to connect: a scan of the station changes the channel of the access point.
+
+The access point is a separate Wi-Fi network. The device is the router and the DHCP server of this network, with the address `192.168.71.1` (default of `esp-idf-svc`). Thus the network of the home does not change the address.
+
+### Configuration of a new device
+
+The image has no Wi-Fi network and no server. A new device, or a device with an empty NVS, needs this procedure:
+
+1. Install the image (see [Updates](#validation-and-updates)).
+2. At the start, the device opens the access point `minicube-setup`. The status screen shows the password and the URL.
+3. Connect a phone or a computer to the network `minicube-setup`, with the password of the screen.
+4. Open `http://192.168.71.1/setup`.
+5. Give the Wi-Fi network, the Wi-Fi password and the URL of the server, for example `https://example.com`. Then send the form.
+6. Open the pairing of the device in marbre. The next `/api/setup` gives the API key.
+
+An update keeps the NVS: the device keeps its Wi-Fi network and its server.
 
 ## Endpoints
 
@@ -149,6 +217,7 @@ Each `POST` endpoint needs `confirm=yes`. The endpoints have no token yet. A lat
 | `POST /screen?name=server\|clock\|status` | Shows a screen |
 | `POST /refresh` | Sends `/api/display` now |
 | `POST /setup-ap?open=0\|1` | Opens or closes the setup access point |
+| `POST /cache?clear=yes` | Removes all the GIF files of the cache |
 
 Version 0.2.0 also had `POST /panic`: it stopped the firmware with a panic, for the test of the safe mode. Version 0.2.1 does not have it.
 
@@ -158,34 +227,51 @@ This firmware has no `/flash` and no `/partitions.bin`: the flash contains the W
 
 After an installation, the application is "pending verify". In this state, each restart and each power cut starts the previous firmware.
 
-- **First installation** (from the official firmware): the client starts paused. Do the tests, start the client with `POST /client?confirm=yes&run=1`, and let the device run for 2 hours or more. Read `GET /` at regular intervals: the free heap and the heap minimums must stay stable. Then send `POST /validate?confirm=yes`. After the validation, the bootloader does not go back to the official firmware any more.
-- **Next versions**: the new version validates itself after 2 min, a station connection, a correct `/api/display`, an image on the display and no error. If it does not validate itself, a restart starts the previous firmware.
+- **First installation** (from the official firmware): the client starts paused. Do the tests, start the client with `POST /client?confirm=yes&run=1`, and let the device run for 2 hours or more. Read `GET /` at regular intervals: the free heap and the heap minimums must stay stable. Then send `POST /validate?confirm=yes`. After the validation, the bootloader does not go back to the previous firmware any more.
+- **Next versions**: the new version validates itself after 2 min, a station connection, a correct `/api/display`, an image on the display (a PNG image, or the first frame of a GIF file) and no error.
+- If a new version with the automatic validation is not valid after 15 min, it marks itself as invalid: the bootloader starts the previous version. Before this time, a restart also starts the previous version.
 
-The validation does not remove the official firmware: it stays in app0, and `POST /boot-official` starts it. Only an update with `/ota` of minicube writes app0. Until the owner removes the official firmware, install each new version through the official firmware:
+Since version 0.3.0 (2026-11-22), the device has no official firmware: minicube 0.2.1 wrote 0.3.0 to app0 with `/ota`. The 2 application partitions hold 2 versions of minicube. There are 2 methods to install a version:
 
-1. Send `POST /boot-official?confirm=yes`. The official firmware starts.
-2. Send the new image to `/update` of the official firmware (see [Install from the official firmware](#install-from-the-official-firmware)). The image goes to app1.
-3. The new version starts "pending verify", and validates itself after its checks. If it does not, a restart starts the official firmware.
+- **Update from the server** (normal method): see [Updates from the server](#updates-from-the-server).
+- **`/ota` of minicube**: the image goes to the other partition.
 
-To install the official firmware again after an update with `/ota` of minicube, send `work/vendor/FW_Cube-Max_V3.3.45EN.bin` to `/ota`.
+  ```sh
+  curl -sS -X POST --data-binary @work/firmware/minicube.bin -w '%{http_code} %{time_total}\n' 'http://<address>/ota?confirm=yes'
+  ```
 
-### Install from the official firmware
+  A correct upload answers 200 with "Boot partition: app0. The device restarts." (or app1) after approximately 40 s.
 
-```sh
-curl -sS -o /dev/null -w '%{http_code} %{time_total}\n' -F "firmware=@work/firmware/minicube.bin" http://<address>/update
-```
+To install the official firmware again, send `work/vendor/FW_Cube-Max_V3.3.45EN.bin` to `/ota`. Its settings and its web pages were in LittleFS: the format of the GIF cache removed them, thus the official firmware starts without its Wi-Fi network.
 
-A correct upload answers 200 with the text "Update Success! Rebooting...". An empty body is not a correct upload: send the file again.
+### Updates from the server
+
+The firmware page of marbre keeps the firmware images. On the device page, the user selects a target version. The firmware sends the capability `ota` only when the application is valid: ESP-IDF refuses an OTA update while the application is "pending verify".
+
+1. `/api/display` gives `update_firmware: true`, `firmware_url`, `firmware_version`, `firmware_size` and `firmware_sha256`. If the version is the version of the firmware, the client does nothing.
+2. The display shows "Firmware update" and the 2 versions. The player of the GIF files stops.
+3. The client downloads the image on the connection of the API, and writes it to the other application partition during the download.
+   - Before the first flash write, it compares the version of `esp_app_desc_t` in the image (offset 48) with `firmware_version`.
+   - It compares the `Content-Length` with `firmware_size`.
+   - Before `esp_ota_end`, it compares the SHA-256 of the image with `firmware_sha256`. If a check does not pass, `esp_ota_abort` stops the update, and the boot partition does not change.
+4. The device restarts on the new version. The new version validates itself (see above), or goes back to the previous version.
+5. After an error, the client does not try the same version again during 10 min. marbre also sends an update at most one time in 10 min, and stops after 3 attempts.
+
+`GET /` shows the result of the last update, line "Last firmware update". An ECDSA signature of the images comes in a later task.
+
+### Image of the firmware
+
+`minicube-tools firmware build minicube` makes `work/firmware/minicube.bin`. The image is general: the build does not give the Wi-Fi network of `work/device/http/.sys/config.json` to the minicube package. Thus marbre and a later CI can keep the image. The rescue and bench firmwares have no settings in the NVS: their build still gives the Wi-Fi network, and their images stay on the computer.
 
 ## Safe mode
 
 The RTC record counts the abnormal restarts in a row: panic, watchdog, brownout, and a software restart that the firmware did not ask for. A power on, `/reboot`, `/ota` and the restart for a fragmented heap set the counter to 0. After 10 min of normal work, the counter goes back to 0.
 
-After 3 abnormal restarts in a row, the firmware starts in the safe mode. This mode uses only the parts of the rescue firmware: the Wi-Fi network of the build (then the access point `minicube-rescue`), and an HTTP server with `/`, `/ota`, `/reboot` and `/boot-official`. It does not use the NVS, the display, the touch pad or the client. Only `/reboot` and `/ota` stop the safe mode.
+After 3 abnormal restarts in a row, the firmware starts in the safe mode. This mode uses only the parts of the rescue firmware: the Wi-Fi network of the NVS, and an HTTP server with `/`, `/ota`, `/reboot` and `/boot-official`. It reads the Wi-Fi network of the NVS read only. If the NVS has no network, or if the station does not connect in 30 s, it opens the access point `minicube-rescue` (WPA2, password `minicube-rescue`, address `http://192.168.71.1/`). It does not write the NVS, and does not use the display, the touch pad or the client. Only `/reboot` and `/ota` stop the safe mode.
 
 The safe mode cannot start before the validation: then a restart starts the previous firmware.
 
-Test on the device (2026-11-20, version 0.2.0, after the validation): 3 times `POST /panic` gave the crash counter 1, then 2, then the safe mode. The safe mode answered `GET /` (free heap 186 KiB) and `404` for `/setup`. Then `/reboot` started the normal mode with the counter 0. If the safe mode does not answer, a power cut sets the counter to 0 and starts the normal mode.
+Test on the device (2026-11-20, version 0.2.0, after the validation): 3 times `POST /panic` gave the crash counter 1, then 2, then the safe mode. The safe mode answered `GET /` (free heap 186 KiB) and `404` for `/setup`. Then `/reboot` started the normal mode with the counter 0. If the safe mode does not answer, a power cut sets the counter to 0 and starts the normal mode. The Wi-Fi network of the NVS in the safe mode (version 0.3.0) has no test on the device.
 
 ## Trace of the start
 
@@ -199,9 +285,11 @@ The next start of minicube shows the trace in `GET /`, line "Previous start". An
 ## Memory and watchdog
 
 - The client checks the free RAM before each TLS connection (40 KiB, a block of 18 KiB) and before the decoder. A failed Rust allocation stops the firmware, thus the check comes first.
-- The client uses the TLS connection of the API for the image only if the image is on the same server: the connection keeps the API key in its headers.
+- The GIF player checks the free RAM before it starts: approximately 105 KiB, a block of 16 KiB, and 16 KiB more for Wi-Fi and the HTTP server. If the RAM is not sufficient, the player tries again after 30 s, and `GET /` and `/api/log` give the error.
+- The main loop stops the GIF player before each request: the player and a TLS connection do not use the RAM at the same time.
+- The client uses the TLS connection of the API for the image and for a firmware only if the file is on the same server: the connection keeps the API key in its headers.
 - After the validation, if the largest free block stays less than 18 KiB during 3 cycles, the device restarts. This restart does not count as a crash.
-- The main loop uses the task watchdog. Each network operation has a limit of 15 s (API) or 20 s (image), and the client resets the watchdog between the operations.
+- The main loop uses the task watchdog. Each network operation has a limit of 15 s (API) or 20 s (image, GIF file, firmware), and the client resets the watchdog between the operations.
 
 ## Measurements on the device
 
@@ -222,6 +310,21 @@ Installations 3, 4 and 5 of 2026-11-20, with a larapaper server (HTTPS), and the
 - A change of the Wi-Fi network with a wrong password: the device lost the network for 31 s, then joined the previous network again, without a restart.
 - `/panic`: after the return to the official firmware and a new installation, `GET /` showed the crash counter 1 and the text of the panic. Thus the RTC record and the NVS trace stay after a start of the official firmware.
 
+Versions 0.3.0 to 0.4.3 (2026-11-22), with a marbre 2026.11.3 server (HTTPS), and the animation of the playlist of the device: a GIF file of 759 620 bytes, 68 frames, 15 frames/s.
+
+| Step | Smallest free internal RAM | Largest free block |
+|------|----------------------------|--------------------|
+| `/api/display` | 103.7 to 106.7 KiB | 108 KiB |
+| GIF download into the cache | 89.4 KiB | 100 KiB |
+| GIF player, after a frame | 65.4 KiB | 52 to 58 KiB |
+| PNG image download and decode | 53.8 to 57.7 KiB | 54 to 56 KiB |
+
+- Format of LittleFS at the first mount: 138 ms.
+- GIF player, version 0.3.0: 63 ms for each frame (70 ms at most), 13.2 frames/s. The main loop woke up after the next FreeRTOS tick (10 ms) after each frame.
+- GIF player, version 0.4.0 (fixed schedule of the frames): 62 ms for each frame (70 ms at most), 15.0 frames/s, the speed of the file.
+- Smallest free stack: main task 9 148 bytes of 20 480, HTTP server 8 620 bytes of 12 288.
+- `/ota` of minicube (1.6 MB image): 36 s to 40 s.
+
 ## Test log
 
 | Installation | Result |
@@ -233,10 +336,15 @@ Installations 3, 4 and 5 of 2026-11-20, with a larapaper server (HTTPS), and the
 | Validation | `POST /validate` on version 0.2.0. The OTA state became "valid", and app0 kept the official firmware. |
 | Safe mode | 3 times `POST /panic`: the crash counter gave 1, 2, then the safe mode. `/reboot` started the normal mode again. |
 | 5 | Version 0.2.1 through `/boot-official`, then `/update` of the official firmware. The official firmware started from the validated minicube. Version 0.2.1 validated itself after 130 s. |
+| 6 | Version 0.3.0 through `/ota` of 0.2.1: app0, thus the official firmware is gone. The Wi-Fi network and the server came from the NVS. Validation after 123 s with a PNG image, then the format of LittleFS. At the next request, marbre sent the GIF file: download into the cache, then the player at 13.2 frames/s. |
+| 7 | Version 0.4.0 through `/ota` of 0.3.0 (app1). After the restart, the GIF file came from the cache, without a download, at 15.0 frames/s. The clock screen stopped the player, and the server screen started it again from the cache. |
+| 8 | Update from marbre to 0.4.1: the device refused it, "the firmware response has no Content-Length", and wrote nothing. Correction: the size can come from `firmware_size`. |
+| 9 | Version 0.4.2 (with the correction) through `/ota` of 0.4.0 (app0). Then update from marbre to 0.4.3: download, write to app1, restart, validation after 120 s. |
 
 ## Limits
 
 - No device token: each device of the local network can install a firmware or change the settings. Use the firmware only on a network that you trust. A later task adds the token.
-- No cache of the last image: after a restart without the server, the device shows the clock. A later task adds a cache in LittleFS, after the removal of the official firmware.
-- No update through the server: larapaper has no page to send a firmware. A later study looks at an own server (Rails) or Home Assistant.
+- No cache of the last PNG image: after a restart without the server, the device shows the clock.
+- The firmware updates have a SHA-256 check, but no signature: an ECDSA signature comes in a later task.
+- The GIF player does not apply the disposal "previous", and refuses the local palettes. The GIF files of marbre do not use them.
 - No Monitor screen yet: a later task adds it.
