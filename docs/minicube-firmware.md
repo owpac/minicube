@@ -318,7 +318,7 @@ Versions 0.3.0 to 0.4.3 (2026-11-22), with a marbre 2026.11.3 server (HTTPS), an
 |------|----------------------------|--------------------|
 | `/api/display` | 103.7 to 106.7 KiB | 108 KiB |
 | GIF download into the cache | 89.4 KiB | 100 KiB |
-| GIF player, after a frame | 65.4 KiB | 52 to 58 KiB |
+| GIF player, after a frame | 59.4 to 65.4 KiB | 48 to 58 KiB |
 | PNG image download and decode | 53.8 to 57.7 KiB | 54 to 56 KiB |
 
 - Format of LittleFS at the first mount: 138 ms.
@@ -342,6 +342,7 @@ Versions 0.3.0 to 0.4.3 (2026-11-22), with a marbre 2026.11.3 server (HTTPS), an
 | 7 | Version 0.4.0 through `/ota` of 0.3.0 (app1). After the restart, the GIF file came from the cache, without a download, at 15.0 frames/s. The clock screen stopped the player, and the server screen started it again from the cache. |
 | 8 | Update from marbre to 0.4.1: the device refused it, "the firmware response has no Content-Length", and wrote nothing. Correction: the size can come from `firmware_size`. |
 | 9 | Version 0.4.2 (with the correction) through `/ota` of 0.4.0 (app0). Then update from marbre to 0.4.3: download, write to app1, restart, validation after 120 s. |
+| Test of 2 hours | Version 0.4.3 with the GIF file on the display: 25 cycles in 7 353 s, 0 error, crash counter 0, 14.9 to 15.0 frames/s. Free heap during the GIF 67.5 KiB without change. Smallest free RAM after a GIF frame 59.4 KiB (stable after 30 min), largest free block 48 KiB at least (stable after 65 min). |
 
 ## Limits
 
