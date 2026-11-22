@@ -760,7 +760,10 @@ impl Controller {
         }
         if let Err(cause) = animation::ensure_memory(PLAYER_RESERVE) {
             self.next_player_attempt = now + PLAYER_RETRY;
-            self.last_error = Some(format!("GIF player: {cause:#}"));
+            let text = format!("GIF player: {cause:#}");
+            warn!("{text}");
+            self.log_error(text.clone());
+            self.last_error = Some(text);
             return;
         }
         match Player::start(cache, &key) {
@@ -870,15 +873,9 @@ impl Controller {
     /// cache has it, else the current GIF file. A pending GIF file
     /// without a complete download does not stop the current GIF file.
     fn animation_image(&self) -> Option<ImageRef> {
-        let is_cached = |image: &ImageRef| {
-            image
-                .cache_key()
-                .zip(self.cache.as_ref())
-                .is_some_and(|(key, cache)| cache.contains(&key))
-        };
         if let Some(pending) = &self.client.pending {
             match pending.kind {
-                ImageKind::Gif { .. } if is_cached(pending) => return Some(pending.clone()),
+                ImageKind::Gif { .. } if self.is_cached(pending) => return Some(pending.clone()),
                 ImageKind::Gif { .. } => {}
                 // A PNG image replaces the GIF file.
                 ImageKind::Png => return None,
@@ -889,6 +886,14 @@ impl Controller {
             .as_ref()
             .filter(|current| matches!(current.kind, ImageKind::Gif { .. }))
             .cloned()
+    }
+
+    /// True if `image` is a GIF file of the cache.
+    fn is_cached(&self, image: &ImageRef) -> bool {
+        image
+            .cache_key()
+            .zip(self.cache.as_ref())
+            .is_some_and(|(key, cache)| cache.contains(&key))
     }
 
     /// Records the speed of a complete loop: for the header
@@ -938,6 +943,8 @@ impl Controller {
         } else if self.visible == Some(ScreenKind::Server)
             && now >= self.next_image
             && let Some(image) = self.client.pending.clone()
+            // The player starts a GIF file of the cache (`tick_animation`).
+            && !self.is_cached(&image)
         {
             self.do_image(&image);
         }
