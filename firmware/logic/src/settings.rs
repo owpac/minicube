@@ -5,7 +5,9 @@ use std::fmt;
 use crate::form;
 use crate::night::{self, Schedule};
 
-pub const DEFAULT_SERVER_URL: &str = "https://example.com";
+/// The image of the firmware is general: it has no server. The user
+/// gives the server in the form of the setup access point.
+pub const DEFAULT_SERVER_URL: &str = "";
 /// POSIX time zone of Europe/Paris.
 pub const DEFAULT_TIME_ZONE: &str = "CET-1CEST,M3.5.0,M10.5.0/3";
 pub const DEFAULT_NTP_SERVER: &str = "pool.ntp.org";
@@ -55,7 +57,7 @@ impl fmt::Debug for Settings {
 }
 
 impl Settings {
-    /// Settings with the Wi-Fi network of the build and the defaults.
+    /// Settings with a Wi-Fi network and the defaults.
     pub fn with_network(wifi_ssid: &str, wifi_password: &str) -> Self {
         Self {
             wifi_ssid: wifi_ssid.to_owned(),
@@ -65,6 +67,14 @@ impl Settings {
             ntp_server: DEFAULT_NTP_SERVER.to_owned(),
             schedule: Schedule::default(),
         }
+    }
+}
+
+impl Settings {
+    /// True if the device has no Wi-Fi network or no server: the user
+    /// must give them in the form of the setup access point.
+    pub fn needs_setup(&self) -> bool {
+        self.wifi_ssid.is_empty() || self.server_url.is_empty()
     }
 }
 
@@ -253,6 +263,15 @@ mod tests {
         let text = format!("{:?}", settings());
         assert!(!text.contains("secret-password"));
         assert!(text.contains("home"));
+    }
+
+    #[test]
+    fn the_default_settings_need_the_setup() {
+        assert!(Settings::with_network("", "").needs_setup());
+        assert!(settings().needs_setup());
+        let (next, _) = apply_form(&settings(), "server_url=https://example.test", &[]).unwrap();
+        assert!(!next.needs_setup());
+        assert!(apply_form(&settings(), "server_url=", &[]).is_err());
     }
 
     #[test]

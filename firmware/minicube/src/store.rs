@@ -32,6 +32,28 @@ mod key {
     pub const AUTO_VALID: &str = "auto_valid";
 }
 
+/// The Wi-Fi network of the NVS, for the safe mode. The function opens
+/// the namespace read only: it never writes the NVS. `None` if the NVS
+/// does not open or has no network.
+pub fn read_wifi() -> Option<Credentials> {
+    let partition = EspDefaultNvsPartition::take_with(false).ok()?;
+    let nvs = EspNvs::<NvsDefault>::new(partition, NAMESPACE, false).ok()?;
+    let mut buffer = [0u8; TEXT_BUFFER_SIZE];
+    let ssid = nvs
+        .get_str(key::WIFI_SSID, &mut buffer)
+        .ok()
+        .flatten()
+        .filter(|ssid| !ssid.is_empty())?
+        .to_owned();
+    let password = nvs
+        .get_str(key::WIFI_PASSWORD, &mut buffer)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+        .to_owned();
+    Some(Credentials { ssid, password })
+}
+
 pub struct Store {
     partition: Option<EspDefaultNvsPartition>,
     nvs: Option<EspNvs<NvsDefault>>,
@@ -73,8 +95,8 @@ impl Store {
     }
 
     /// Settings of the NVS. At the first start, the namespace has no
-    /// Wi-Fi network: the store writes the network of the build and
-    /// the defaults.
+    /// Wi-Fi network: the store writes `build` (`None` for the general
+    /// image) and the defaults.
     pub fn load_settings(&mut self, build: Option<&Credentials>) -> Settings {
         let (ssid, password) = build.map_or(("", ""), |credentials| {
             (credentials.ssid.as_str(), credentials.password.as_str())
@@ -121,7 +143,7 @@ impl Store {
         self.set_u16(key::NIGHT_END, settings.schedule.night_end);
     }
 
-    /// API key and friendly ID of larapaper.
+    /// API key and friendly ID of the server.
     pub fn credentials(&self) -> (Option<String>, Option<String>) {
         (self.text(key::API_KEY), self.text(key::FRIENDLY_ID))
     }
