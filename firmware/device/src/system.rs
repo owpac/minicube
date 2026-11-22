@@ -146,6 +146,21 @@ pub fn app_description(partition: Partition) -> Result<sys::esp_app_desc_t, EspE
     Ok(description)
 }
 
+/// The version of the application of a partition, or `None` if the
+/// partition has no correct application.
+pub fn app_version(partition: Partition) -> Option<String> {
+    app_description(partition)
+        .ok()
+        .map(|description| text(&description.version))
+}
+
+/// The last application partition that the bootloader marked as
+/// invalid: an application that went back to the previous application.
+pub fn last_invalid_partition() -> Option<Partition> {
+    // SAFETY: the function has no precondition.
+    partition_from(unsafe { sys::esp_ota_get_last_invalid_partition() })
+}
+
 pub fn set_boot_partition(partition: Partition) -> Result<(), EspError> {
     // SAFETY: the partition pointer is valid. The function checks the
     // image, then writes the OTA data partition only.

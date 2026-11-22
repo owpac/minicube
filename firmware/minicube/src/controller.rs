@@ -74,6 +74,12 @@ const PLAYER_RETRY: Duration = Duration::from_secs(30);
 /// Time to the next attempt of a firmware update after an error. marbre
 /// also sends an update at most one time in 10 minutes.
 const UPDATE_RETRY: Duration = Duration::from_secs(10 * 60);
+/// A FreeRTOS tick: a shorter wait can return without a block.
+const MIN_BLOCK: Duration = Duration::from_millis(10);
+/// If the main loop does not block during this time (a GIF player that
+/// is always late), it blocks for one tick: the idle task must run for
+/// the task watchdog.
+const MAX_TIME_WITHOUT_BLOCK: Duration = Duration::from_millis(500);
 
 struct SetupAccessPoint {
     password: String,
@@ -165,6 +171,11 @@ struct Controller {
     failed_update: Option<(String, Instant)>,
     /// Result of the last firmware update, for the report.
     update_result: Option<String>,
+    /// Version of the last application that went back to the previous
+    /// application: the device does not install it again.
+    rejected_version: Option<String>,
+    /// True after an attempt of the rollback at the validation limit.
+    rollback_attempted: bool,
 }
 
 pub fn run() -> Result<()> {
@@ -317,6 +328,8 @@ pub fn run() -> Result<()> {
         heap_animation: None,
         failed_update: None,
         update_result: None,
+        rejected_version: system::last_invalid_partition().and_then(system::app_version),
+        rollback_attempted: false,
     };
     if controller.validation.is_valid {
         controller.mount_cache();
@@ -406,14 +419,21 @@ fn random_password() -> String {
 
 impl Controller {
     fn run_loop(&mut self, receiver: &Receiver<Command>) {
+        let mut last_block = Instant::now();
         while !system::is_restart_requested() {
             client::feed_watchdog();
             // The next frame of a GIF file can come before the end of
             // the tick.
-            let wait = self
+            let mut wait = self
                 .player
                 .as_ref()
                 .map_or(TICK, |player| player.wait().min(TICK));
+            if wait < MIN_BLOCK && last_block.elapsed() >= MAX_TIME_WITHOUT_BLOCK {
+                wait = MIN_BLOCK;
+            }
+            if wait >= MIN_BLOCK {
+                last_block = Instant::now();
+            }
             match receiver.recv_timeout(wait) {
                 Ok(command) => self.handle(command),
                 Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {}
@@ -484,7 +504,10 @@ impl Controller {
                 info!("The application is valid");
                 self.mount_cache();
             }
-            Command::ClearCache => self.clear_cache(),
+            Command::ClearCache => {
+                self.clear_cache();
+                self.client.clear_refused();
+            }
         }
     }
 
@@ -611,6 +634,8 @@ impl Controller {
             Ok(cache) => {
                 self.cache = Some(cache);
                 self.cache_error = None;
+                // A GIF file that the device refused without a cache.
+                self.client.clear_refused();
             }
             Err(cause) => {
                 error!("Cache: {cause:#}");
@@ -755,6 +780,14 @@ impl Controller {
     /// True if the firmware installs `update` now.
     fn should_update(&mut self, update: &FirmwareUpdate) -> bool {
         if update.version == APP.version {
+            return false;
+        }
+        if self.rejected_version.as_deref() == Some(update.version.as_str()) {
+            self.update_result = Some(format!(
+                "{}: this version went back to the previous version, the device does not \
+                 install it again",
+                update.version
+            ));
             return false;
         }
         if !self.validation.is_valid {
@@ -1093,7 +1126,13 @@ impl Controller {
                 let is_cached_animation = self.animation_image().is_some();
                 match image {
                     // The player shows the GIF file from the cache.
-                    Some(_) if is_cached_animation => Ok(()),
+                    // The text stays if the player cannot start.
+                    Some(_) if is_cached_animation => {
+                        let lines = ["Loading the".to_owned(), "server image".to_owned()];
+                        self.screen
+                            .as_mut()
+                            .map_or(Ok(()), |screen| screen.show_lines("minicube", &lines))
+                    }
                     // The display does not keep the image of another
                     // screen: the client downloads it again.
                     Some(image) if self.client_running => {
@@ -1310,13 +1349,16 @@ impl Controller {
             self.validation.is_valid,
             self.uptime().as_secs(),
         );
-        if must_roll_back {
+        if must_roll_back && !self.rollback_attempted {
+            // One attempt only: each attempt writes the NVS.
+            self.rollback_attempted = true;
             let text = "no validation after 15 min: the previous firmware starts";
             error!("{text}");
             trace::fault(text);
             // This restart is not a crash.
             boot::mark_requested();
             if let Err(cause) = ota::roll_back() {
+                boot::clear_requested();
                 error!("Rollback: {cause:#}");
                 self.last_error = Some(format!("rollback: {cause:#}"));
             }

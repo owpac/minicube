@@ -7,17 +7,21 @@ use crate::trmnl::{SHA256_BYTES, hex};
 /// writes a new copy of the changed blocks before it frees the old
 /// copy: a full file system cannot write.
 pub const FREE_RESERVE_BYTES: u64 = 256 * 1024;
+/// Space of LittleFS that is not file data: the superblock, the
+/// metadata pairs of the folders, and the pointers of the file blocks
+/// (approximately 8 bytes in each block of 4 KiB).
+pub const METADATA_RESERVE_BYTES: u64 = 128 * 1024;
 /// Bytes of the SHA-256 in the name of a file: 128 bits are sufficient
 /// for a cache key, and the name stays short.
 const KEY_BYTES: usize = SHA256_BYTES / 2;
 /// Extension of the files of the cache.
 pub const EXTENSION: &str = "gif";
 
-/// Largest GIF file of the cache: half of the space without the
-/// reserve. Thus the cache can keep the file on the display and a new
+/// Largest GIF file of the cache: half of the space without the 2
+/// reserves. Thus the cache can keep the file on the display and a new
 /// file at the same time.
 pub fn max_animation_bytes(filesystem_bytes: u64) -> u64 {
-    filesystem_bytes.saturating_sub(FREE_RESERVE_BYTES) / 2
+    filesystem_bytes.saturating_sub(FREE_RESERVE_BYTES + METADATA_RESERVE_BYTES) / 2
 }
 
 /// Key of a file in the cache: the first 32 hexadecimal characters of
@@ -83,7 +87,7 @@ mod tests {
 
     #[test]
     fn the_largest_file_is_half_of_the_space_without_the_reserve() {
-        assert_eq!(max_animation_bytes(3_866_624), 1_802_240);
+        assert_eq!(max_animation_bytes(3_866_624), 1_736_704);
         assert_eq!(max_animation_bytes(1000), 0);
     }
 

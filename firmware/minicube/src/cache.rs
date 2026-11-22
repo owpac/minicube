@@ -180,6 +180,8 @@ impl Cache {
             self.remove(&key);
             count += 1;
         }
+        // The user can try the cache again after an error.
+        self.error = None;
         count
     }
 
@@ -187,8 +189,9 @@ impl Cache {
     /// recently used files, but not `keep`, until the space is
     /// sufficient.
     pub fn writer(&mut self, size: u64, keep: Option<&str>) -> Result<Writer> {
-        let result = self.make_space(size, keep);
-        self.record(result)?;
+        // Not sufficient space is not an error of LittleFS: the cache
+        // stays usable for a smaller file.
+        self.make_space(size, keep)?;
         let result = File::create(TEMPORARY_PATH).context("the temporary file of the cache");
         let file = self.record(result)?;
         Ok(Writer {

@@ -653,6 +653,13 @@ impl Client {
         }
     }
 
+    /// Forgets the image that the device refused: the next response can
+    /// give it again. For example, the cache mounted after a GIF file
+    /// that the device refused without a cache.
+    pub fn clear_refused(&mut self) {
+        self.refused = None;
+    }
+
     /// Records that `image` must come again from the server or from the
     /// cache: the display does not show it.
     pub fn mark_pending(&mut self, image: &ImageRef) {
@@ -678,13 +685,10 @@ impl Client {
         let start = std::time::Instant::now();
         let mut largest_block = Heap::internal().largest_block;
         let result = self.fetch_steps(cache, image, &key, sha256, keep, &mut largest_block);
-        if let Ok(has_length) = &result {
+        if let Ok((bytes, has_length)) = &result {
             self.last_download = Some(format!(
-                "{}: {} bytes in {} ms{}",
+                "{}: {bytes} bytes in {} ms{}",
                 image.name,
-                image
-                    .size
-                    .map_or_else(|| "-".to_owned(), |size| size.to_string()),
                 start.elapsed().as_millis(),
                 if *has_length {
                     ""
@@ -717,7 +721,7 @@ impl Client {
         sha256: &[u8; trmnl::SHA256_BYTES],
         keep: Option<&str>,
         largest_block: &mut usize,
-    ) -> Result<bool, ImageError> {
+    ) -> Result<(u64, bool), ImageError> {
         let limit = cache.max_file_bytes;
         if let Some(size) = image.size
             && size > limit
@@ -776,7 +780,7 @@ impl Client {
         match cache.finish(writer, key, sha256) {
             Ok(true) => {
                 info!("GIF {}: {bytes} bytes in the cache ({key})", image.name);
-                Ok(length.is_some())
+                Ok((bytes, length.is_some()))
             }
             Ok(false) => Err(ImageError::Network(anyhow!(
                 "the SHA-256 of the GIF file is not the SHA-256 of the response"

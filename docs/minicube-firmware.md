@@ -93,7 +93,7 @@ The client sends `POST /api/log` on the open connection after a correct `/api/di
 |--------|-------|
 | `Capabilities` | `gif` if the GIF cache works, `ota` if the application is valid. Without capability, the client does not send the header. |
 | `Max-Image-Bytes` | 262144: the largest PNG file. |
-| `Max-Animation-Bytes` | The largest GIF file of the cache: (size of LittleFS - 256 KiB) / 2, thus 1 802 240 on the Cube-Max. Only if the cache works. |
+| `Max-Animation-Bytes` | The largest GIF file of the cache: (size of LittleFS - 256 KiB - 128 KiB) / 2, thus 1 736 704 on the Cube-Max. Only if the cache works. |
 | `Max-Firmware-Bytes` | The size of the other application partition: 2 228 224 on the Cube-Max. |
 | `Animation-Stats` | The measured speed of the last complete loop of a GIF file: `filename=<name>; frames=<count>; frame_ms=<average time>; max_frame_ms=<largest time>; fps=<frames for each second>`. Only after a loop. |
 
@@ -130,9 +130,9 @@ The cache keeps the GIF files in LittleFS, on the partition `spiffs` (3 776 KiB)
 - At the first mount, the partition has no file `/.minicube`. The firmware formats the partition (138 ms on the device: LittleFS writes only its superblock), then writes this file.
 - Each file has the name `/gif/<key>.gif`. The key is the first 32 hexadecimal characters of `image_sha256`. The name of a file of marbre changes only when its content changes, thus the key also identifies `filename`.
 - A download goes to a temporary file. The firmware computes the SHA-256 during the download, compares it with `image_sha256`, then renames the file. A cut download leaves no wrong file.
-- The largest GIF file is (size - 256 KiB) / 2: 1 760 KiB. Thus the cache can keep the file on the display and a new file. Before a download, the cache removes the least recently used files, never the file on the display, until 256 KiB stay free with the new file.
+- The largest GIF file is (size - 256 KiB - 128 KiB) / 2: 1 696 KiB. The 128 KiB are for the metadata of LittleFS. Thus the cache can keep the file on the display and a new file. Before a download, the cache removes the least recently used files, never the file on the display, until 256 KiB stay free with the new file. If the space is not sufficient, the download stops, but the cache stays usable.
 - After an error of LittleFS, the firmware does not send `gif` any more.
-- `POST /cache?confirm=yes&clear=yes` removes all the GIF files.
+- `POST /cache?confirm=yes&clear=yes` removes all the GIF files, and clears the error of LittleFS. The next response can then give again a GIF file that the device refused.
 
 ### Player
 
@@ -229,7 +229,7 @@ After an installation, the application is "pending verify". In this state, each 
 
 - **First installation** (from the official firmware): the client starts paused. Do the tests, start the client with `POST /client?confirm=yes&run=1`, and let the device run for 2 hours or more. Read `GET /` at regular intervals: the free heap and the heap minimums must stay stable. Then send `POST /validate?confirm=yes`. After the validation, the bootloader does not go back to the previous firmware any more.
 - **Next versions**: the new version validates itself after 2 min, a station connection, a correct `/api/display`, an image on the display (a PNG image, or the first frame of a GIF file) and no error.
-- If a new version with the automatic validation is not valid after 15 min, it marks itself as invalid: the bootloader starts the previous version. Before this time, a restart also starts the previous version.
+- If a new version with the automatic validation is not valid after 15 min, it marks itself as invalid: the bootloader starts the previous version. The firmware does this one time: if ESP-IDF refuses, the version continues and `GET /` gives the error. Before this time, a restart also starts the previous version.
 
 Since version 0.3.0 (2026-11-22), the device has no official firmware: minicube 0.2.1 wrote 0.3.0 to app0 with `/ota`. The 2 application partitions hold 2 versions of minicube. There are 2 methods to install a version:
 
@@ -256,6 +256,7 @@ The firmware page of marbre keeps the firmware images. On the device page, the u
    - Before `esp_ota_end`, it compares the SHA-256 of the image with `firmware_sha256`. If a check does not pass, `esp_ota_abort` stops the update, and the boot partition does not change.
 4. The device restarts on the new version. The new version validates itself (see above), or goes back to the previous version.
 5. After an error, the client does not try the same version again during 10 min. marbre also sends an update at most one time in 10 min, and stops after 3 attempts.
+6. If a version went back to the previous version (no validation), the bootloader marks its partition as invalid. The previous version reads the version of this partition at the start, and does not install it again. `/ota` can still install it.
 
 `GET /` shows the result of the last update, line "Last firmware update". An ECDSA signature of the images comes in a later task.
 
@@ -286,6 +287,7 @@ The next start of minicube shows the trace in `GET /`, line "Previous start". An
 
 - The client checks the free RAM before each TLS connection (40 KiB, a block of 18 KiB) and before the decoder. A failed Rust allocation stops the firmware, thus the check comes first.
 - The GIF player checks the free RAM before it starts: approximately 105 KiB, a block of 16 KiB, and 16 KiB more for Wi-Fi and the HTTP server. If the RAM is not sufficient, the player tries again after 30 s, and `GET /` and `/api/log` give the error.
+- If the GIF player is always late, the main loop blocks for one FreeRTOS tick at least each 500 ms: the idle task must run for the task watchdog.
 - The main loop stops the GIF player before each request: the player and a TLS connection do not use the RAM at the same time.
 - The client uses the TLS connection of the API for the image and for a firmware only if the file is on the same server: the connection keeps the API key in its headers.
 - After the validation, if the largest free block stays less than 18 KiB during 3 cycles, the device restarts. This restart does not count as a crash.

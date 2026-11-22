@@ -120,6 +120,13 @@ pub fn mark_requested() {
     write(record);
 }
 
+/// Cancels `mark_requested`: the restart did not occur.
+pub fn clear_requested() {
+    let mut record = read().unwrap_or_default();
+    record.is_requested = false;
+    write(record);
+}
+
 /// Sets the crash counter to 0, after some minutes of normal work.
 pub fn clear_crashes() {
     write(Record::default());

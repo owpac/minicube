@@ -193,8 +193,10 @@ fn write_image(
         .min(length);
     let mut buffer = vec![0u8; CHUNK_SIZE];
     let mut received = 0;
+    // Each read stops at the end of the image: a longer body cannot
+    // write more than `length` bytes.
     while received < header_bytes {
-        let count = read(&mut buffer[received..])?;
+        let count = read(&mut buffer[received..header_bytes])?;
         ensure!(count > 0, "the body stopped in the image header");
         received += count;
     }
@@ -212,12 +214,9 @@ fn write_image(
     let mut update = OtaUpdate::begin(partition)?;
     update.write(&buffer[..received])?;
     while received < length {
-        let count = read(&mut buffer)?;
+        let limit = (length - received).min(CHUNK_SIZE);
+        let count = read(&mut buffer[..limit])?;
         ensure!(count > 0, "the body stopped after {received} bytes");
-        ensure!(
-            received + count <= length,
-            "the body has more than {length} bytes"
-        );
         update.write(&buffer[..count])?;
         hasher.update(&buffer[..count]);
         received += count;
