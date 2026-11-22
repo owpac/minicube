@@ -15,7 +15,7 @@ GeekMagic publishes only binaries of its firmware ([GeekMagicClock/Cube-Max](htt
 5. Done: the owner selected path A: still PNG images from a larapaper server, as a TRMNL device ([larapaper.md](docs/larapaper.md)).
 6. Done: the [minicube firmware](#minicube-firmware) 0.2.1, a TRMNL client of larapaper with a clock screen ([minicube-firmware.md](docs/minicube-firmware.md)). On 2026-11-20, it became the permanent firmware of the device.
 7. Done: the server marbre replaces larapaper (separate repository `owpac/marbre`).
-8. Done: the minicube firmware 0.4.3 plays the GIF files of marbre from a cache in LittleFS, and installs the firmware updates of marbre. Its image has no Wi-Fi network and no server. Since 2026-11-22, the device has no official firmware: the 2 application partitions hold minicube.
+8. Done: the minicube firmware 0.4.4 plays the GIF files of marbre from a cache in LittleFS, and installs the firmware updates of marbre. Its image has no Wi-Fi network and no server. Since 2026-11-22, the device has no official firmware: the 2 application partitions hold minicube.
 9. Next: the Monitor screen (AIDA64), a device token, and a CI that builds the images.
 
 ## Folders
@@ -142,7 +142,7 @@ curl -X POST --data-binary @work/vendor/FW_Cube-Max_V3.3.45EN.bin 'http://<addre
 
 ## minicube firmware
 
-The minicube firmware (`firmware/minicube/`, version 0.4.3) is the permanent firmware of the device. It gets 240 x 240 PNG images and GIF files from marbre with the TRMNL BYOS protocol and the extensions of marbre (HTTPS), it installs the firmware updates of marbre, and it shows a clock. [minicube-firmware.md](docs/minicube-firmware.md) gives the behavior, the settings, the endpoints, the validation, the updates, the safe mode and the tests on the device.
+The minicube firmware (`firmware/minicube/`, version 0.4.4) is the permanent firmware of the device. It gets 240 x 240 PNG images and GIF files from marbre with the TRMNL BYOS protocol and the extensions of marbre (HTTPS), it installs the firmware updates of marbre, and it shows a clock. [minicube-firmware.md](docs/minicube-firmware.md) gives the behavior, the settings, the endpoints, the validation, the updates, the safe mode and the tests on the device.
 
 ```sh
 mise exec -- uv run --project tools minicube-tools rust run -- cargo test -p minicube-logic --target aarch64-apple-darwin
