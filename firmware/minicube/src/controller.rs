@@ -1409,6 +1409,7 @@ impl Controller {
         status.settings_result.clone_from(&self.settings_result);
         status.capabilities = self.capabilities();
         status.update_result.clone_from(&self.update_result);
+        status.last_download.clone_from(&self.client.last_download);
         status.heap_animation = self.heap_animation;
         status.cache = match (&self.cache, &self.cache_error) {
             (Some(cache), _) => Some(cache.report()),

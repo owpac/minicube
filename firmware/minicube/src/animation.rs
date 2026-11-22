@@ -27,6 +27,9 @@ const DECODER_MEMORY: usize = 48 * 1024;
 /// Largest block of the decoder: the LZW table.
 pub const LARGEST_BLOCK: usize = 16 * 1024;
 const PALETTE_SIZE: usize = 256;
+/// The schedule of the frames starts again if the player is late by
+/// more than this time: the player does not show a burst of frames.
+const MAX_LATE: Duration = Duration::from_millis(250);
 
 /// RAM of a player, in bytes.
 pub const fn memory() -> usize {
@@ -148,10 +151,18 @@ impl Player {
         let frame_ms = u32::try_from(start.elapsed().as_millis()).unwrap_or(u32::MAX);
         self.speed.add_frame(frame_ms);
         self.frames_shown = self.frames_shown.saturating_add(1);
-        // A frame that takes more time than its delay: the next frame
-        // comes at once.
+        // The next frame comes at a fixed time after the planned time of
+        // this frame. The main loop wakes up after the time (FreeRTOS
+        // tick of 10 ms): the next frame then comes earlier, and the
+        // speed of the file stays. A frame that takes more time than its
+        // delay makes the next frame come at once.
         let delay = Duration::from_millis(u64::from(frame.delay_ms));
-        self.next_frame = (start + delay).max(Instant::now());
+        let planned = self.next_frame.min(start);
+        self.next_frame = planned + delay;
+        let now = Instant::now();
+        if now.saturating_duration_since(self.next_frame) > MAX_LATE {
+            self.next_frame = now;
+        }
         Ok(())
     }
 

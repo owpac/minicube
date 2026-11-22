@@ -150,6 +150,8 @@ pub struct Client {
     pub ignored: Vec<String>,
     /// Firmware update of the last response (extension `ota`).
     pub update: Option<FirmwareUpdate>,
+    /// Size and time of the last GIF download, for the report.
+    pub last_download: Option<String>,
     image_timeout: Duration,
     pub refresh_seconds: u64,
     keep_decoder: bool,
@@ -190,6 +192,7 @@ impl Client {
             refused: None,
             ignored: Vec::new(),
             update: None,
+            last_download: None,
             image_timeout: Duration::from_secs(trmnl::DEFAULT_IMAGE_TIMEOUT_SECONDS),
             refresh_seconds: trmnl::DEFAULT_REFRESH_SECONDS,
             keep_decoder: false,
@@ -643,8 +646,19 @@ impl Client {
             return Ok(());
         }
         let monitor = HeapMonitor::start();
+        let start = std::time::Instant::now();
         let mut largest_block = Heap::internal().largest_block;
         let result = self.fetch_steps(cache, image, &key, sha256, keep, &mut largest_block);
+        if result.is_ok() {
+            self.last_download = Some(format!(
+                "{}: {} bytes in {} ms",
+                image.name,
+                image
+                    .size
+                    .map_or_else(|| "-".to_owned(), |size| size.to_string()),
+                start.elapsed().as_millis()
+            ));
+        }
         let mut minimum = monitor.stop();
         minimum.largest_block = minimum.largest_block.min(largest_block);
         self.heap.image = Some(minimum);
