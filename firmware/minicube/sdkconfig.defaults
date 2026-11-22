@@ -4,7 +4,7 @@
 
 # Version in the application description. Keep it equal to the version
 # of minicube/Cargo.toml.
-CONFIG_APP_PROJECT_VER="0.4.0"
+CONFIG_APP_PROJECT_VER="0.4.1"
 
 # An image that minicube writes with /ota starts in the OTA state
 # "new": if this image does not mark itself as valid, the bootloader
