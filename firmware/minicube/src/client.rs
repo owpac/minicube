@@ -1,11 +1,13 @@
-//! TRMNL client for larapaper: `/api/setup`, `/api/display`, the image
-//! and `/api/log`.
+//! TRMNL client for marbre (or larapaper): `/api/setup`,
+//! `/api/display`, the image and `/api/log`.
 //!
 //! The client uses one TLS connection at a time. The image has the same
 //! host as the API, thus the client tries to use the connection of
-//! `/api/display` again for the image. The PNG decoder reads the image
-//! during the download, and sends strips of 16 rows to the display: the
-//! file never stays in RAM.
+//! `/api/display` again for the image. The PNG decoder reads a PNG
+//! image during the download, and sends strips of 16 rows to the
+//! display: the file never stays in RAM. A GIF file goes to the cache
+//! in LittleFS (`cache.rs`), and the player shows it from the flash
+//! (`animation.rs`).
 
 use std::collections::VecDeque;
 use std::io::{self, Cursor, Read};
@@ -20,9 +22,11 @@ use esp_idf_svc::sys;
 use log::{info, warn};
 use minicube_device::memory::{self, Heap};
 use minicube_device::png::{self, Decoder};
+use minicube_logic::cache as cache_rules;
 use minicube_logic::cycle::{Health, needs_download};
-use minicube_logic::trmnl::{self, DisplayResponse, LogEntry};
+use minicube_logic::trmnl::{self, DisplayResponse, ImageKind, LogEntry};
 
+use crate::cache::Cache;
 use crate::screen::{HEIGHT, STRIP_PIXELS, STRIP_ROWS, Screen, WIDTH};
 use crate::state::HeapMinimum;
 
@@ -34,9 +38,12 @@ const RECEIVE_BUFFER_SIZE: usize = 2048;
 const SEND_BUFFER_SIZE: usize = 1024;
 /// Largest JSON response of the API.
 const MAX_JSON_BYTES: usize = 4096;
-/// Largest image file. A photo of 240 x 240 pixels in PNG has
-/// approximately 90 KB.
-const MAX_IMAGE_BYTES: usize = 256 * 1024;
+/// Largest PNG file. A photo of 240 x 240 pixels in PNG has
+/// approximately 90 KB. The header `Max-Image-Bytes` gives this value
+/// to the server.
+pub const MAX_IMAGE_BYTES: usize = 256 * 1024;
+/// Size of each read of a GIF file during the download.
+const DOWNLOAD_CHUNK_BYTES: usize = 4096;
 /// RAM that a TLS connection needs: mbedTLS has an input buffer of
 /// 16 KiB, and the handshake needs more. The client checks this RAM
 /// before each connection, because a failed allocation can stop the
@@ -53,6 +60,19 @@ const MAX_LOGS: usize = 8;
 pub struct ImageRef {
     pub url: String,
     pub name: String,
+    pub kind: ImageKind,
+    /// `image_size` of the response.
+    pub size: Option<u64>,
+}
+
+impl ImageRef {
+    /// The key of a GIF file in the cache.
+    pub fn cache_key(&self) -> Option<String> {
+        match &self.kind {
+            ImageKind::Gif { sha256 } => Some(cache_rules::key(sha256)),
+            ImageKind::Png => None,
+        }
+    }
 }
 
 /// Result of a `/api/display` request.
@@ -64,9 +84,11 @@ pub enum DisplayOutcome {
     /// The response has no image, or an image that the client refused
     /// before.
     NoImage,
-    /// larapaper does not know the device: it needs Auto-Join, or a
-    /// device with the MAC address of the cube.
+    /// The server does not know the device: it needs a pairing.
     NotRegistered,
+    /// The response gives an image that the device cannot show. The
+    /// client does not download this name again.
+    RefusedImage(String),
 }
 
 /// An error of the image: network, or format. The client does not
@@ -95,6 +117,9 @@ pub struct Context<'a> {
     pub update_source: &'static str,
     pub reset_reason: &'static str,
     pub version: &'static str,
+    /// Headers of the extensions of marbre: capabilities, limits and
+    /// speed of the GIF files.
+    pub extensions: &'a [(&'static str, String)],
 }
 
 /// Heap minimums of the last steps, for the report.
@@ -126,7 +151,8 @@ pub struct Client {
     pub refresh_seconds: u64,
     keep_decoder: bool,
     decoder: Option<Decoder>,
-    strip: Vec<Rgb565>,
+    /// Pixels of one strip of the display. The GIF player also uses it.
+    pub strip: Vec<Rgb565>,
     connection: Option<EspHttpConnection>,
     logs: VecDeque<LogEntry>,
     next_log_id: u32,
@@ -287,7 +313,7 @@ impl Client {
         let refresh = context.refresh_seconds.to_string();
         let width = trmnl::WIDTH.to_string();
         let height = trmnl::HEIGHT.to_string();
-        let headers = [
+        let mut headers = vec![
             ("ID", mac.as_str()),
             ("Access-Token", api_key.as_str()),
             ("Content-Type", "application/json"),
@@ -300,11 +326,17 @@ impl Client {
             ("Update-Source", context.update_source),
             ("Reset-Reason", context.reset_reason),
         ];
+        headers.extend(
+            context
+                .extensions
+                .iter()
+                .map(|(name, value)| (*name, value.as_str())),
+        );
         let connection = self.connect()?;
         let (status, body) = request(connection, Method::Get, &url, &headers, None)?;
         if status == 404 && trmnl::is_server_message(&body) {
-            // larapaper does not know the API key. The key stays, and the
-            // next cycle sends /api/setup first.
+            // The server does not know the API key. The key stays, and
+            // the next cycle sends /api/setup first.
             self.registered = Some(false);
             self.needs_setup = true;
             return Ok((DisplayOutcome::NotRegistered, new_credentials));
@@ -326,25 +358,38 @@ impl Client {
         let outcome = match response.image() {
             None => DisplayOutcome::NoImage,
             Some((_, name)) if self.refused.as_deref() == Some(name) => DisplayOutcome::NoImage,
-            Some((url, name)) => {
-                let shown = self.current.as_ref().map(|image| image.name.as_str());
-                if needs_download(shown, name) {
+            Some((url, name)) => match response.image_kind() {
+                Err(text) => {
+                    self.refused = Some(name.to_owned());
+                    self.pending = None;
+                    DisplayOutcome::RefusedImage(text)
+                }
+                Ok(kind) => {
+                    let shown = self.current.as_ref().map(|image| image.name.as_str());
                     let image = ImageRef {
                         url: url.to_owned(),
                         name: name.to_owned(),
+                        kind,
+                        size: response.image_size,
                     };
-                    self.pending = Some(image.clone());
-                    DisplayOutcome::NewImage(image)
-                } else {
-                    self.pending = None;
-                    DisplayOutcome::SameImage
+                    if needs_download(shown, name) {
+                        self.pending = Some(image.clone());
+                        DisplayOutcome::NewImage(image)
+                    } else {
+                        // Keep the new URL: the old token can expire.
+                        if let Some(current) = self.current.as_mut() {
+                            current.url = image.url;
+                        }
+                        self.pending = None;
+                        DisplayOutcome::SameImage
+                    }
                 }
-            }
+            },
         };
         Ok((outcome, new_credentials))
     }
 
-    /// `GET /api/setup`. Returns `None` if larapaper does not know the
+    /// `GET /api/setup`. Returns `None` if the server does not know the
     /// device (HTTP 404).
     fn setup(&mut self, context: &Context) -> Result<Option<(String, String)>> {
         let url = format!("{}/api/setup", context.server_url);
@@ -352,7 +397,7 @@ impl Client {
         let rssi = context.rssi.unwrap_or(0).to_string();
         let width = trmnl::WIDTH.to_string();
         let height = trmnl::HEIGHT.to_string();
-        let headers = [
+        let mut headers = vec![
             ("ID", mac.as_str()),
             ("model-id", trmnl::MODEL),
             ("Content-Type", "application/json"),
@@ -362,6 +407,12 @@ impl Client {
             ("Height", height.as_str()),
             ("RSSI", rssi.as_str()),
         ];
+        headers.extend(
+            context
+                .extensions
+                .iter()
+                .map(|(name, value)| (*name, value.as_str())),
+        );
         let connection = self.connect()?;
         let (status, body) = request(connection, Method::Get, &url, &headers, None)?;
         if status == 404 && trmnl::is_server_message(&body) {
@@ -393,24 +444,10 @@ impl Client {
             self.decoder = None;
         }
         match &result {
-            Ok(()) => {
-                self.current = Some(image.clone());
-                self.shown_images = self.shown_images.wrapping_add(1);
-                if self.pending.as_ref() == Some(image) {
-                    self.pending = None;
-                }
-            }
-            Err(ImageError::Format(_)) => {
-                self.refused = Some(image.name.clone());
-                if self.pending.as_ref() == Some(image) {
-                    self.pending = None;
-                }
-            }
-            Err(ImageError::Network(_)) => {
-                // The display can show a part of the image.
-                self.current = None;
-                self.pending = Some(image.clone());
-            }
+            Ok(()) => self.mark_shown(image),
+            Err(ImageError::Format(_)) => self.mark_refused(image),
+            // The display can show a part of the image.
+            Err(ImageError::Network(_)) => self.mark_pending(image),
         }
         result
     }
@@ -421,25 +458,7 @@ impl Client {
         image: &ImageRef,
         largest_block: &mut usize,
     ) -> Result<(), ImageError> {
-        // The connection keeps the headers of the API: only an image of
-        // the same server can use it.
-        let origin = format!("{}/", self.server_url);
-        if !image.url.starts_with(&origin) {
-            self.close();
-        }
-        // The server can close the connection of /api/display: then one
-        // more attempt with a new connection.
-        let is_reused = self.connection.is_some();
-        let length = match self.open_image(image) {
-            Ok(length) => length,
-            Err(OpenError::Transport(error)) if is_reused => {
-                warn!("Image: {error:#}, new connection");
-                self.close();
-                self.open_image(image)
-                    .map_err(OpenError::into_image_error)?
-            }
-            Err(error) => return Err(error.into_image_error()),
-        };
+        let length = self.open_with_retry(image)?;
         if let Some(length) = length
             && length > MAX_IMAGE_BYTES
         {
@@ -543,6 +562,166 @@ impl Client {
             header.text()
         );
         Ok(())
+    }
+
+    /// Records that the display shows `image` (the first frame of a
+    /// GIF file).
+    pub fn mark_shown(&mut self, image: &ImageRef) {
+        self.current = Some(image.clone());
+        self.shown_images = self.shown_images.wrapping_add(1);
+        if self.pending.as_ref() == Some(image) {
+            self.pending = None;
+        }
+    }
+
+    /// Records that the device cannot show `image`: the client does
+    /// not download this name again.
+    pub fn mark_refused(&mut self, image: &ImageRef) {
+        self.refused = Some(image.name.clone());
+        if self.current.as_ref() == Some(image) {
+            self.current = None;
+        }
+        if self.pending.as_ref() == Some(image) {
+            self.pending = None;
+        }
+    }
+
+    /// Records that `image` must come again from the server or from the
+    /// cache: the display does not show it.
+    pub fn mark_pending(&mut self, image: &ImageRef) {
+        self.current = None;
+        self.pending = Some(image.clone());
+    }
+
+    /// Downloads a GIF file into the cache, if the cache does not have
+    /// it. The cache keeps the file `keep` (the file on the display).
+    pub fn fetch_animation(
+        &mut self,
+        cache: &mut Cache,
+        image: &ImageRef,
+        keep: Option<&str>,
+    ) -> Result<(), ImageError> {
+        let (ImageKind::Gif { sha256 }, Some(key)) = (&image.kind, image.cache_key()) else {
+            return Err(ImageError::Format(anyhow!("the image is not a GIF file")));
+        };
+        if cache.contains(&key) {
+            return Ok(());
+        }
+        let monitor = HeapMonitor::start();
+        let mut largest_block = Heap::internal().largest_block;
+        let result = self.fetch_steps(cache, image, &key, sha256, keep, &mut largest_block);
+        let mut minimum = monitor.stop();
+        minimum.largest_block = minimum.largest_block.min(largest_block);
+        self.heap.image = Some(minimum);
+        self.record_all(minimum);
+        self.close();
+        match &result {
+            Ok(()) => {}
+            Err(ImageError::Format(_)) => self.mark_refused(image),
+            // The display keeps the current image: the download does not
+            // draw.
+            Err(ImageError::Network(_)) => self.pending = Some(image.clone()),
+        }
+        result
+    }
+
+    fn fetch_steps(
+        &mut self,
+        cache: &mut Cache,
+        image: &ImageRef,
+        key: &str,
+        sha256: &[u8; trmnl::SHA256_BYTES],
+        keep: Option<&str>,
+        largest_block: &mut usize,
+    ) -> Result<(), ImageError> {
+        let limit = cache.max_file_bytes;
+        if let Some(size) = image.size
+            && size > limit
+        {
+            return Err(ImageError::Format(anyhow!(
+                "the GIF file has {size} bytes, the limit is {limit}"
+            )));
+        }
+        let length = self.open_with_retry(image)?;
+        if let Some(length) = length
+            && length as u64 > limit
+        {
+            return Err(ImageError::Format(anyhow!(
+                "the GIF file has {length} bytes, the limit is {limit}"
+            )));
+        }
+        *largest_block = (*largest_block).min(Heap::internal().largest_block);
+        let expected_size = length
+            .map(|length| length as u64)
+            .or(image.size)
+            .unwrap_or(limit);
+        let mut buffer = memory::buffer(DOWNLOAD_CHUNK_BYTES, 0u8).map_err(ImageError::Network)?;
+        let mut writer = cache
+            .writer(expected_size, keep)
+            .map_err(ImageError::Network)?;
+        let Some(connection) = self.connection.as_mut() else {
+            return Err(ImageError::Network(anyhow!("no connection")));
+        };
+        loop {
+            feed_watchdog();
+            let count = connection
+                .read(&mut buffer)
+                .map_err(|error| ImageError::Network(anyhow!("GIF download: {error}")))?;
+            if count == 0 {
+                break;
+            }
+            if writer.bytes() + count as u64 > limit {
+                return Err(ImageError::Format(anyhow!(
+                    "the GIF file has more than {limit} bytes"
+                )));
+            }
+            if let Err(error) = writer.write(&buffer[..count]) {
+                let text = format!("cache write: {error}");
+                cache.error = Some(text.clone());
+                return Err(ImageError::Network(anyhow!(text)));
+            }
+        }
+        let bytes = writer.bytes();
+        if let Some(length) = length
+            && bytes != length as u64
+        {
+            return Err(ImageError::Network(anyhow!(
+                "the body stopped after {bytes} bytes of {length}"
+            )));
+        }
+        match cache.finish(writer, key, sha256) {
+            Ok(true) => {
+                info!("GIF {}: {bytes} bytes in the cache ({key})", image.name);
+                Ok(())
+            }
+            Ok(false) => Err(ImageError::Network(anyhow!(
+                "the SHA-256 of the GIF file is not the SHA-256 of the response"
+            ))),
+            Err(cause) => Err(ImageError::Network(cause)),
+        }
+    }
+
+    /// Sends the image request, on the connection of the API if the
+    /// image is on the same server. Gives the `Content-Length`.
+    fn open_with_retry(&mut self, image: &ImageRef) -> Result<Option<usize>, ImageError> {
+        // The connection keeps the headers of the API: only an image of
+        // the same server can use it.
+        let origin = format!("{}/", self.server_url);
+        if !image.url.starts_with(&origin) {
+            self.close();
+        }
+        // The server can close the connection of /api/display: then one
+        // more attempt with a new connection.
+        let is_reused = self.connection.is_some();
+        match self.open_image(image) {
+            Ok(length) => Ok(length),
+            Err(OpenError::Transport(error)) if is_reused => {
+                warn!("Image: {error:#}, new connection");
+                self.close();
+                self.open_image(image).map_err(OpenError::into_image_error)
+            }
+            Err(error) => Err(error.into_image_error()),
+        }
     }
 
     /// Sends the image request. Gives the `Content-Length`.

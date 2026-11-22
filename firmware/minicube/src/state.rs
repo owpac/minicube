@@ -67,6 +67,8 @@ pub enum Command {
     SetupAccessPoint(bool),
     /// `POST /validate` marked the application as valid.
     Validated,
+    /// Remove all the GIF files of the cache.
+    ClearCache,
 }
 
 /// Smallest free memory during a step, in bytes.
@@ -113,6 +115,16 @@ pub struct Status {
     pub settings_result: Option<String>,
     /// Trace of the previous start.
     pub previous_start: String,
+    /// Value of the header `Capabilities`.
+    pub capabilities: Option<String>,
+    /// State of the cache of the GIF files.
+    pub cache: Option<String>,
+    /// The GIF file that the player shows.
+    pub animation: Option<String>,
+    /// Speed of the last complete loop of a GIF file.
+    pub last_animation: Option<String>,
+    /// Smallest free RAM after a frame of a GIF file.
+    pub heap_animation: Option<HeapMinimum>,
 }
 
 pub type Shared = Arc<Mutex<Status>>;
@@ -243,6 +255,10 @@ impl Status {
         );
         let _ = writeln!(text, "Image: {}", optional(&self.image));
         let _ = writeln!(text, "Pending image: {}", optional(&self.pending_image));
+        let _ = writeln!(text, "Capabilities: {}", optional(&self.capabilities));
+        let _ = writeln!(text, "GIF cache: {}", optional(&self.cache));
+        let _ = writeln!(text, "GIF player: {}", optional(&self.animation));
+        let _ = writeln!(text, "Last GIF loop: {}", optional(&self.last_animation));
         if !self.ignored.is_empty() {
             let _ = writeln!(text, "Ignored server fields: {}", self.ignored.join(", "));
         }
@@ -253,13 +269,18 @@ impl Status {
         );
         let _ = writeln!(
             text,
-            "Heap minimum, image download and decode: {}",
+            "Heap minimum, image download and decode (PNG) or GIF download: {}",
             heap_text(self.heap_image)
         );
         let _ = writeln!(
             text,
             "Heap minimum of all the cycles: {}",
             heap_text(self.heap_cycle_minimum)
+        );
+        let _ = writeln!(
+            text,
+            "Heap minimum after a GIF frame: {}",
+            heap_text(self.heap_animation)
         );
         let stacks: Vec<String> = self
             .stacks

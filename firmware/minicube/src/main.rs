@@ -1,9 +1,10 @@
-//! Firmware for the GeekMagic Cube-Max: a TRMNL client for larapaper,
-//! with internal screens.
+//! Firmware for the GeekMagic Cube-Max: a TRMNL client for marbre (or
+//! larapaper), with internal screens.
 //!
-//! The device gets 240 x 240 PNG images from larapaper with the TRMNL
-//! BYOS protocol, and shows a clock. `docs/minicube-firmware.md` gives
-//! the behavior, the settings and the endpoints.
+//! The device gets 240 x 240 PNG images and GIF files from the server
+//! with the TRMNL BYOS protocol and the extensions of marbre, and shows
+//! a clock. `docs/minicube-firmware.md` gives the behavior, the
+//! settings and the endpoints.
 //!
 //! Safety of the start:
 //!
@@ -15,8 +16,10 @@
 // ldproxy 0.3.2 writes one status line for each link.
 #![allow(linker_messages)]
 
+mod animation;
 mod backlight;
 mod boot;
+mod cache;
 mod client;
 mod clock;
 mod controller;

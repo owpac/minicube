@@ -1,8 +1,9 @@
-//! Messages of the TRMNL BYOS protocol (larapaper).
+//! Messages of the TRMNL BYOS protocol, with the extensions of marbre.
 //!
-//! Sources: the API client of `trmnl-firmware` 1.8.20 and the
-//! controllers of larapaper 0.48.0. `docs/larapaper.md` gives the
-//! fields and the responses of the test of 2026-11-20.
+//! Sources: the API client of `trmnl-firmware` 1.8.20, the controllers
+//! of larapaper 0.48.0 (`docs/larapaper.md`), and `docs/protocol.md` of
+//! marbre for the extensions: the header `Capabilities`, the GIF files
+//! and the fields `image_type`, `image_size` and `image_sha256`.
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -24,6 +25,38 @@ pub const DEFAULT_IMAGE_TIMEOUT_SECONDS: u64 = 20;
 /// The task watchdog of the device has a limit of 60 s, and one request
 /// has up to 2 operations without a reset of the watchdog.
 pub const MAX_IMAGE_TIMEOUT_SECONDS: u64 = 20;
+/// Content type of a GIF file in `image_type`.
+pub const GIF_TYPE: &str = "image/gif";
+/// Size of a SHA-256 in bytes.
+pub const SHA256_BYTES: usize = 32;
+
+/// Headers of the extensions of marbre.
+pub mod header {
+    /// The features of the firmware, for example `gif, ota`.
+    pub const CAPABILITIES: &str = "Capabilities";
+    /// The largest PNG file that the firmware accepts, in bytes.
+    pub const MAX_IMAGE_BYTES: &str = "Max-Image-Bytes";
+    /// The largest GIF file that the firmware accepts, in bytes.
+    pub const MAX_ANIMATION_BYTES: &str = "Max-Animation-Bytes";
+    /// The largest firmware image that the firmware can install, in
+    /// bytes.
+    pub const MAX_FIRMWARE_BYTES: &str = "Max-Firmware-Bytes";
+    /// The measured speed of the last loop of a GIF file.
+    pub const ANIMATION_STATS: &str = "Animation-Stats";
+}
+
+/// Value of the header `Capabilities`. `None` if the firmware has no
+/// extension: then it does not send the header.
+pub fn capabilities(has_gif: bool, has_ota: bool) -> Option<String> {
+    let mut names = Vec::new();
+    if has_gif {
+        names.push("gif");
+    }
+    if has_ota {
+        names.push("ota");
+    }
+    (!names.is_empty()).then(|| names.join(", "))
+}
 
 /// Response of `GET /api/setup`.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -61,9 +94,45 @@ pub struct DisplayResponse {
     pub special_function: Option<String>,
     #[serde(default, deserialize_with = "number_or_text")]
     pub image_url_timeout: Option<u64>,
+    /// Extension of marbre: the content type of the image.
+    #[serde(default, deserialize_with = "text_or_none")]
+    pub image_type: Option<String>,
+    /// Extension of marbre: the size of the image in bytes.
+    #[serde(default, deserialize_with = "number_or_text")]
+    pub image_size: Option<u64>,
+    /// Extension of marbre: the SHA-256 of the image, in hexadecimal.
+    #[serde(default, deserialize_with = "text_or_none")]
+    pub image_sha256: Option<String>,
+}
+
+/// Format of the image of a response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageKind {
+    /// A PNG file, decoded during the download.
+    Png,
+    /// A GIF file, kept in the cache. The SHA-256 is the key of the
+    /// cache and the check of the download.
+    Gif { sha256: [u8; SHA256_BYTES] },
 }
 
 impl DisplayResponse {
+    /// Format of the image. A GIF file needs a correct `image_sha256`.
+    /// Another `image_type`, or no `image_type`, gives a PNG file.
+    pub fn image_kind(&self) -> Result<ImageKind, String> {
+        let is_gif = self
+            .image_type
+            .as_deref()
+            .is_some_and(|image_type| image_type.trim().eq_ignore_ascii_case(GIF_TYPE));
+        if !is_gif {
+            return Ok(ImageKind::Png);
+        }
+        self.image_sha256
+            .as_deref()
+            .and_then(parse_sha256)
+            .map(|sha256| ImageKind::Gif { sha256 })
+            .ok_or_else(|| "the GIF file has no correct image_sha256".to_owned())
+    }
+
     /// Time to the next request, in seconds, in the limits.
     pub fn refresh_seconds(&self) -> u64 {
         self.refresh_rate
@@ -126,6 +195,36 @@ fn number_or_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u
         Value::String(text) => text.trim().parse().ok(),
         _ => None,
     })
+}
+
+/// A text. Another value gives `None`: a bad value of an extension
+/// field does not refuse the full response.
+fn text_or_none<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    Ok(match Value::deserialize(deserializer)? {
+        Value::String(text) => Some(text),
+        _ => None,
+    })
+}
+
+/// A SHA-256 from 64 hexadecimal characters, in lowercase or in
+/// uppercase.
+pub fn parse_sha256(text: &str) -> Option<[u8; SHA256_BYTES]> {
+    let text = text.trim().as_bytes();
+    if text.len() != SHA256_BYTES * 2 {
+        return None;
+    }
+    let mut bytes = [0u8; SHA256_BYTES];
+    for (byte, [high, low]) in bytes.iter_mut().zip(text.as_chunks::<2>().0) {
+        let high = char::from(*high).to_digit(16)?;
+        let low = char::from(*low).to_digit(16)?;
+        *byte = u8::try_from(high * 16 + low).ok()?;
+    }
+    Some(bytes)
+}
+
+/// Bytes in lowercase hexadecimal.
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Text of the MAC address for the header `ID`: 6 bytes in uppercase
@@ -230,6 +329,71 @@ mod tests {
         ));
         assert!(!is_server_message(b"404 page not found"));
         assert!(!is_server_message(br#"["message"]"#));
+    }
+
+    /// Response of marbre for a GIF file (docs/protocol.md).
+    const GIF_DISPLAY: &str = r#"{"status":0,"image_url":"https://marbre.example/media/t",
+        "filename":"animation-3-0f1e2d3c4b5a","refresh_rate":300,
+        "reset_firmware":false,"update_firmware":false,"firmware_url":null,
+        "special_function":"none","image_url_timeout":20,"image_type":"image/gif",
+        "image_size":524288,
+        "image_sha256":"00FF0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e"}"#;
+
+    #[test]
+    fn parses_a_gif_response_of_marbre() {
+        let response = parse_display(GIF_DISPLAY.as_bytes()).unwrap();
+        let mut sha256 = [0u8; SHA256_BYTES];
+        sha256[1] = 0xff;
+        for (index, byte) in sha256.iter_mut().enumerate().skip(2) {
+            *byte = (index - 1) as u8;
+        }
+
+        assert_eq!(response.image_kind(), Ok(ImageKind::Gif { sha256 }));
+        assert_eq!(response.image_size, Some(524_288));
+        assert_eq!(
+            hex(&sha256),
+            "00ff0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e"
+        );
+    }
+
+    #[test]
+    fn a_response_without_image_type_gives_a_png_file() {
+        let response = parse_display(DISPLAY.as_bytes()).unwrap();
+
+        assert_eq!(response.image_kind(), Ok(ImageKind::Png));
+        assert_eq!(response.image_size, None);
+    }
+
+    #[test]
+    fn a_bad_extension_field_does_not_refuse_the_response() {
+        let response = parse_display(
+            br#"{"status":0,"image_url":"https://a/b","filename":"f","image_type":7,
+                "image_size":[1],"image_sha256":{"a":1}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(response.image_kind(), Ok(ImageKind::Png));
+        assert_eq!(response.image_size, None);
+        assert_eq!(response.image(), Some(("https://a/b", "f")));
+    }
+
+    #[test]
+    fn a_gif_file_needs_a_correct_sha256() {
+        let response =
+            parse_display(br#"{"status":0,"image_type":"image/gif","image_sha256":"abc"}"#)
+                .unwrap();
+
+        assert!(response.image_kind().is_err());
+        assert_eq!(parse_sha256(&"g".repeat(64)), None);
+        assert_eq!(parse_sha256(&"a".repeat(63)), None);
+    }
+
+    #[test]
+    fn the_capabilities_list_the_extensions() {
+        assert_eq!(capabilities(true, true).as_deref(), Some("gif, ota"));
+        assert_eq!(capabilities(true, false).as_deref(), Some("gif"));
+        assert_eq!(capabilities(false, true).as_deref(), Some("ota"));
+        assert_eq!(capabilities(false, false), None);
     }
 
     #[test]

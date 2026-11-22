@@ -41,7 +41,7 @@ button{margin-top:1.5em;padding:.6em 1.2em}</style></head>
 <input type="hidden" name="confirm" value="yes">
 <label>Wi-Fi network (SSID)<input name="wifi_ssid" maxlength="32" required></label>
 <label>Wi-Fi password<input name="wifi_password" type="password" maxlength="64"></label>
-<label>Server URL<input name="server_url" type="url" value="{server_url}"></label>
+<label>Server URL, for example https://marbre.example.net<input name="server_url" type="url" value="{server_url}" required></label>
 <button type="submit">Save</button>
 </form></body></html>
 "#;
@@ -243,6 +243,21 @@ pub fn register(
     guarded(server, "/refresh", move |request| {
         let _ = refresh_commands.send(Command::Refresh);
         send_text(request, 202, "The device sends /api/display now.\n")
+    })?;
+
+    let cache_commands = commands.clone();
+    guarded(server, "/cache", move |request| {
+        let pairs = form::parse(form::query(request.uri())).unwrap_or_default();
+        if form::value(&pairs, "clear") == Some("yes") {
+            let _ = cache_commands.send(Command::ClearCache);
+            send_text(
+                request,
+                202,
+                "The device removes the GIF files of the cache. Read GET / for the result.\n",
+            )
+        } else {
+            send_text(request, 400, "Error: add clear=yes to the URL.\n")
+        }
     })?;
 
     let access_point_commands = commands.clone();

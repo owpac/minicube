@@ -7,6 +7,7 @@
 pub mod animation;
 pub mod boot;
 pub mod button;
+pub mod cache;
 pub mod cycle;
 pub mod form;
 pub mod night;

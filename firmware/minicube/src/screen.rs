@@ -147,6 +147,12 @@ impl Screen {
     /// Sends the pixels of full rows, from the row `top`. The height is
     /// `pixels.len() / width`.
     pub fn draw_rows(&mut self, top: u16, width: u16, pixels: &[Rgb565]) -> Result<()> {
+        self.draw_rect(0, top, width, pixels)
+    }
+
+    /// Sends the pixels of a rectangle at the column `left` and the row
+    /// `top`. The height is `pixels.len() / width`.
+    pub fn draw_rect(&mut self, left: u16, top: u16, width: u16, pixels: &[Rgb565]) -> Result<()> {
         ensure!(width > 0, "the width is 0");
         let width_pixels = usize::from(width);
         ensure!(
@@ -159,12 +165,20 @@ impl Screen {
             return Ok(());
         }
         ensure!(
-            width <= WIDTH && u32::from(top) + u32::from(height) <= u32::from(HEIGHT),
-            "the rows {width} x {height} at the row {top} are not in the display"
+            u32::from(left) + u32::from(width) <= u32::from(WIDTH)
+                && u32::from(top) + u32::from(height) <= u32::from(HEIGHT),
+            "the rectangle {width} x {height} at the column {left} and the row {top} is not in \
+             the display"
         );
         self.clock = DrawnClock::default();
         self.panel
-            .set_pixels(0, top, width - 1, top + height - 1, pixels.iter().copied())
+            .set_pixels(
+                left,
+                top,
+                left + width - 1,
+                top + height - 1,
+                pixels.iter().copied(),
+            )
             .map_err(display_error)
     }
 

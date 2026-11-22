@@ -15,16 +15,19 @@ use minicube_device::memory::Heap;
 use minicube_device::network::{Credentials, Link, Network};
 use minicube_device::ota::{self, State};
 use minicube_device::system;
+use minicube_logic::animation::{AnimationError, LoopSpeed, stats_header};
 use minicube_logic::button::Event;
 use minicube_logic::cycle::{MIN_REQUEST_GAP_SECONDS, SETUP_RETRY_SECONDS};
 use minicube_logic::settings::{self, Settings};
-use minicube_logic::trmnl;
+use minicube_logic::trmnl::{self, ImageKind, header};
 
+use crate::animation::{self, Player};
 use crate::backlight::Backlight;
+use crate::cache::Cache;
 use crate::client::{self, Client, Context, DisplayOutcome, ImageError, ImageRef};
 use crate::clock::{self, Clock};
 use crate::screen::{ClockView, Screen};
-use crate::state::{self, ClientCommand, Command, ScreenKind, Shared, Status};
+use crate::state::{self, ClientCommand, Command, HeapMinimum, ScreenKind, Shared, Status};
 use crate::trace::{self, Stage};
 use crate::{APP, boot, endpoints, touch};
 
@@ -60,6 +63,12 @@ const LOW_MEMORY_BLOCK: usize = 18 * 1024;
 /// The decoder buffers are allocated for each image by default: the
 /// first installation measures the 2 choices.
 const KEEP_DECODER: bool = false;
+/// Internal RAM that the GIF player keeps free for Wi-Fi, lwIP and the
+/// HTTP server.
+const PLAYER_RESERVE: usize = 16 * 1024;
+/// Time to the next attempt of the player after an error that does not
+/// come from the file, for example not sufficient RAM.
+const PLAYER_RETRY: Duration = Duration::from_secs(30);
 
 struct SetupAccessPoint {
     password: String,
@@ -129,6 +138,23 @@ struct Controller {
     settings_result: Option<String>,
     /// Settings of `/config` that wait for `SETTINGS_DELAY`.
     pending_settings: Option<(Settings, Instant)>,
+    /// Cache of the GIF files. It mounts after the validation.
+    cache: Option<Cache>,
+    /// Error of the mount of the cache.
+    cache_error: Option<String>,
+    player: Option<Player>,
+    /// No new attempt of the player before this time.
+    next_player_attempt: Instant,
+    /// Name and speed of the last complete loop of a GIF file, for the
+    /// header `Animation-Stats`.
+    last_animation: Option<(String, LoopSpeed)>,
+    /// Name of the last GIF file with a speed in `/api/log`.
+    logged_animation: Option<String>,
+    /// Size of the other application partition, for the header
+    /// `Max-Firmware-Bytes`.
+    max_firmware_bytes: Option<u32>,
+    /// Smallest free RAM after a frame of a GIF file.
+    heap_animation: Option<HeapMinimum>,
 }
 
 pub fn run() -> Result<()> {
@@ -146,7 +172,8 @@ pub fn run() -> Result<()> {
     info!("Previous start: {}", previous.text());
     state::lock(&shared).previous_start = previous.text();
     trace::stage(Stage::Settings);
-    let settings = store.load_settings(Credentials::of_build().as_ref());
+    // The image of minicube has no Wi-Fi network: the NVS keeps it.
+    let settings = store.load_settings(None);
     let (api_key, friendly_id) = store.credentials();
     let at_start = ota::running_state().unwrap_or(State::Unknown);
     let is_automatic = store.auto_valid();
@@ -270,7 +297,28 @@ pub fn run() -> Result<()> {
         backlight_error,
         settings_result: None,
         pending_settings: None,
+        cache: None,
+        cache_error: None,
+        player: None,
+        next_player_attempt: now,
+        last_animation: None,
+        logged_animation: None,
+        max_firmware_bytes: system::other_app_partition().map(|partition| partition.size),
+        heap_animation: None,
     };
+    if controller.validation.is_valid {
+        controller.mount_cache();
+    }
+    if controller.settings.needs_setup() {
+        info!("No Wi-Fi network or no server: the setup access point opens");
+        controller.open_setup_access_point();
+        controller.server_message = vec![
+            "No server.".to_owned(),
+            "Touch the pad for 5 s".to_owned(),
+            "and open the setup".to_owned(),
+            "page of the device.".to_owned(),
+        ];
+    }
     if !client_running {
         controller.server_message = vec![
             "Client paused:".to_owned(),
@@ -303,6 +351,7 @@ fn context<'a>(
     network: &Network,
     refresh_seconds: u64,
     update_source: &'static str,
+    extensions: &'a [(&'static str, String)],
 ) -> Context<'a> {
     Context {
         server_url: &settings.server_url,
@@ -311,6 +360,23 @@ fn context<'a>(
         update_source,
         reset_reason: boot::reset_text(),
         version: APP.version,
+        extensions,
+    }
+}
+
+/// Text of the server screen for an image that the device cannot show.
+fn refused_lines(image: &ImageRef) -> Vec<String> {
+    match image.kind {
+        ImageKind::Png => vec![
+            "The server image is".to_owned(),
+            "not a PNG of".to_owned(),
+            "240 x 240 pixels.".to_owned(),
+        ],
+        ImageKind::Gif { .. } => vec![
+            "The device cannot".to_owned(),
+            "play the GIF file".to_owned(),
+            "of the server.".to_owned(),
+        ],
     }
 }
 
@@ -330,7 +396,13 @@ impl Controller {
     fn run_loop(&mut self, receiver: &Receiver<Command>) {
         while !system::is_restart_requested() {
             client::feed_watchdog();
-            match receiver.recv_timeout(TICK) {
+            // The next frame of a GIF file can come before the end of
+            // the tick.
+            let wait = self
+                .player
+                .as_ref()
+                .map_or(TICK, |player| player.wait().min(TICK));
+            match receiver.recv_timeout(wait) {
                 Ok(command) => self.handle(command),
                 Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {}
             }
@@ -350,6 +422,7 @@ impl Controller {
             self.tick_screen();
             self.tick_minute();
             self.tick_client();
+            self.tick_animation();
             self.tick_validation();
             self.tick_maintenance();
             if self.last_publish.elapsed() >= PUBLISH_INTERVAL {
@@ -397,7 +470,9 @@ impl Controller {
                     self.next_display = Instant::now();
                 }
                 info!("The application is valid");
+                self.mount_cache();
             }
+            Command::ClearCache => self.clear_cache(),
         }
     }
 
@@ -467,21 +542,81 @@ impl Controller {
 
     /// Logs an error for `/api/log`.
     fn log_error(&mut self, text: String) {
+        self.log("error", text);
+    }
+
+    /// Adds an entry for `/api/log`.
+    fn log(&mut self, level: &'static str, text: String) {
         let context = context(
             &self.settings,
             &self.network,
             self.client.refresh_seconds,
             self.update_source,
+            &[],
         );
         self.client
-            .log("error", text, &context, clock::unix_time().unwrap_or(0));
+            .log(level, text, &context, clock::unix_time().unwrap_or(0));
+    }
+
+    /// The capabilities of the firmware for the header `Capabilities`.
+    fn capabilities(&self) -> Option<String> {
+        let has_gif = self.cache.as_ref().is_some_and(Cache::is_usable);
+        trmnl::capabilities(has_gif, false)
+    }
+
+    /// Headers of the extensions of marbre.
+    fn extensions(&self) -> Vec<(&'static str, String)> {
+        let mut headers = Vec::new();
+        if let Some(capabilities) = self.capabilities() {
+            headers.push((header::CAPABILITIES, capabilities));
+        }
+        headers.push((header::MAX_IMAGE_BYTES, client::MAX_IMAGE_BYTES.to_string()));
+        if let Some(cache) = self.cache.as_ref().filter(|cache| cache.is_usable()) {
+            headers.push((
+                header::MAX_ANIMATION_BYTES,
+                cache.max_file_bytes.to_string(),
+            ));
+        }
+        if let Some(bytes) = self.max_firmware_bytes {
+            headers.push((header::MAX_FIRMWARE_BYTES, bytes.to_string()));
+        }
+        if let Some((name, speed)) = &self.last_animation {
+            headers.push((header::ANIMATION_STATS, stats_header(name, speed)));
+        }
+        headers
+    }
+
+    /// Mounts the cache of the GIF files. The application must be
+    /// valid: the format of the partition removes the data of the
+    /// official firmware.
+    fn mount_cache(&mut self) {
+        if self.cache.is_some() {
+            return;
+        }
+        match Cache::mount() {
+            Ok(cache) => {
+                self.cache = Some(cache);
+                self.cache_error = None;
+            }
+            Err(cause) => {
+                error!("Cache: {cause:#}");
+                self.cache_error = Some(format!("{cause:#}"));
+            }
+        }
     }
 
     /// Sends `/api/display`. With `with_image`, also shows a new image
     /// if the server screen is visible.
     fn do_display(&mut self, with_image: bool) {
+        // The TLS connection needs the RAM of the player.
+        self.stop_player();
         let now = Instant::now();
         self.last_request = Some(now);
+        if self.settings.server_url.is_empty() {
+            self.next_display = now + Duration::from_secs(SETUP_RETRY_SECONDS);
+            self.last_error = Some("no server: open the setup access point".to_owned());
+            return;
+        }
         if !matches!(self.network.link(), Link::Station(_)) {
             // The error counts for the clock screen, but the next attempt
             // comes after the reconnection (see `tick_network`).
@@ -495,11 +630,13 @@ impl Controller {
         } else {
             self.low_memory_cycles = 0;
         }
+        let extensions = self.extensions();
         let context = context(
             &self.settings,
             &self.network,
             self.client.refresh_seconds,
             self.update_source,
+            &extensions,
         );
         let result = self.client.display(&context);
         self.update_source = "timer";
@@ -519,13 +656,18 @@ impl Controller {
                         }
                     }
                     DisplayOutcome::SameImage | DisplayOutcome::NoImage => {}
+                    DisplayOutcome::RefusedImage(text) => {
+                        warn!("Image refused: {text}");
+                        self.log_error(format!("image refused: {text}"));
+                        self.show_refused_message();
+                    }
                     DisplayOutcome::NotRegistered => {
                         self.next_display = now + Duration::from_secs(SETUP_RETRY_SECONDS);
                         self.server_message = vec![
-                            "larapaper does not".to_owned(),
+                            "The server does not".to_owned(),
                             "know this device.".to_owned(),
-                            "Open Auto-Join, or".to_owned(),
-                            "add the device:".to_owned(),
+                            "Pair the device on".to_owned(),
+                            "the server:".to_owned(),
                             mac_text(),
                         ];
                         if self.client.current.is_none() {
@@ -548,23 +690,26 @@ impl Controller {
     }
 
     fn do_image(&mut self, image: &ImageRef) {
-        let Some(screen) = self.screen.as_mut() else {
-            return;
-        };
+        self.stop_player();
         let now = Instant::now();
-        let result = self.client.show_image(screen, image);
+        let result = match image.kind {
+            ImageKind::Png => {
+                let Some(screen) = self.screen.as_mut() else {
+                    return;
+                };
+                self.client.show_image(screen, image)
+            }
+            ImageKind::Gif { .. } => self.fetch_animation(image),
+        };
         let Err(error) = result else {
             self.client.health.success();
             self.last_error = None;
+            // For a GIF file, `tick_animation` starts the player.
             return;
         };
         let text = error.to_string();
         self.server_message = match error {
-            ImageError::Format(_) => vec![
-                "The server image is".to_owned(),
-                "not a PNG of".to_owned(),
-                "240 x 240 pixels.".to_owned(),
-            ],
+            ImageError::Format(_) => refused_lines(image),
             ImageError::Network(_) => {
                 let delay = self.client.health.failure();
                 self.next_image = now + Duration::from_secs(delay);
@@ -582,6 +727,195 @@ impl Controller {
         }
         self.log_error(text.clone());
         self.last_error = Some(text);
+    }
+
+    /// Downloads a GIF file into the cache. The cache keeps the file on
+    /// the display.
+    fn fetch_animation(&mut self, image: &ImageRef) -> Result<(), ImageError> {
+        let Some(cache) = self.cache.as_mut().filter(|cache| cache.is_usable()) else {
+            self.client.mark_refused(image);
+            return Err(ImageError::Format(anyhow::anyhow!(
+                "the device has no cache for a GIF file"
+            )));
+        };
+        let keep = self.client.current.as_ref().and_then(ImageRef::cache_key);
+        self.client.fetch_animation(cache, image, keep.as_deref())
+    }
+
+    /// Starts the player of a GIF file of the cache. The first frame
+    /// comes at the next tick.
+    fn start_player(&mut self, image: &ImageRef) {
+        let now = Instant::now();
+        if now < self.next_player_attempt || self.visible != Some(ScreenKind::Server) {
+            return;
+        }
+        let (Some(cache), Some(key)) = (self.cache.as_mut(), image.cache_key()) else {
+            return;
+        };
+        if !cache.contains(&key) {
+            // The cache removed the file: download it again.
+            self.client.mark_pending(image);
+            self.next_image = now;
+            return;
+        }
+        if let Err(cause) = animation::ensure_memory(PLAYER_RESERVE) {
+            self.next_player_attempt = now + PLAYER_RETRY;
+            self.last_error = Some(format!("GIF player: {cause:#}"));
+            return;
+        }
+        match Player::start(cache, &key) {
+            Ok(player) => self.player = Some(player),
+            Err(error) => self.player_error(image, error),
+        }
+    }
+
+    fn stop_player(&mut self) {
+        if let Some(player) = self.player.take() {
+            info!(
+                "GIF {}: stop after {} frames and {} loops",
+                player.key, player.frames_shown, player.loops
+            );
+        }
+    }
+
+    /// An error of the player. A format error refuses the image, and
+    /// removes its file from the cache. Another error stops the player
+    /// for some time.
+    fn player_error(&mut self, image: &ImageRef, error: AnimationError) {
+        self.player = None;
+        let text = error.to_string();
+        warn!("GIF {}: {text}", image.name);
+        match error {
+            AnimationError::Format(_) => {
+                if let (Some(cache), Some(key)) = (self.cache.as_mut(), image.cache_key()) {
+                    cache.remove(&key);
+                }
+                self.client.mark_refused(image);
+                self.show_refused_message();
+            }
+            AnimationError::Read(_) => {
+                self.next_player_attempt = Instant::now() + PLAYER_RETRY;
+            }
+        }
+        self.log_error(format!("GIF {}: {text}", image.name));
+        self.last_error = Some(text);
+    }
+
+    fn show_refused_message(&mut self) {
+        self.server_message = vec![
+            "The device cannot".to_owned(),
+            "show the image of".to_owned(),
+            "the server. See".to_owned(),
+            "GET / of the device.".to_owned(),
+        ];
+        if self.client.current.is_none() && self.visible == Some(ScreenKind::Server) {
+            self.draw_server_message();
+        }
+    }
+
+    /// Draws the next frame of the GIF file on the display. Starts the
+    /// player for a new GIF file, and again after a request.
+    fn tick_animation(&mut self) {
+        if self.visible != Some(ScreenKind::Server) {
+            self.stop_player();
+            return;
+        }
+        let Some(image) = self.animation_image() else {
+            self.stop_player();
+            return;
+        };
+        let key = image.cache_key();
+        if self.player.as_ref().map(|player| &player.key) != key.as_ref() {
+            // The player stops for each request: the file starts again
+            // at its first frame.
+            self.stop_player();
+            self.start_player(&image);
+        }
+        let (Some(player), Some(cache), Some(screen)) = (
+            self.player.as_mut(),
+            self.cache.as_mut(),
+            self.screen.as_mut(),
+        ) else {
+            return;
+        };
+        if Instant::now() < player.next_frame {
+            return;
+        }
+        let loops = player.loops;
+        match player.draw_next(cache, screen, &mut self.client.strip) {
+            Ok(()) => {
+                let is_first_frame = player.frames_shown == 1;
+                let last_loop = (player.loops != loops)
+                    .then_some(player.last_loop)
+                    .flatten();
+                if is_first_frame && self.client.current.as_ref() != Some(&image) {
+                    self.client.mark_shown(&image);
+                }
+                if let Some(speed) = last_loop {
+                    self.record_loop(&image, speed);
+                }
+                let heap = Heap::internal();
+                let minimum = self.heap_animation.get_or_insert(HeapMinimum {
+                    free: heap.free,
+                    largest_block: heap.largest_block,
+                });
+                minimum.free = minimum.free.min(heap.free);
+                minimum.largest_block = minimum.largest_block.min(heap.largest_block);
+            }
+            Err(error) => self.player_error(&image, error),
+        }
+    }
+
+    /// The GIF file for the server screen: the pending GIF file when the
+    /// cache has it, else the current GIF file. A pending GIF file
+    /// without a complete download does not stop the current GIF file.
+    fn animation_image(&self) -> Option<ImageRef> {
+        let is_cached = |image: &ImageRef| {
+            image
+                .cache_key()
+                .zip(self.cache.as_ref())
+                .is_some_and(|(key, cache)| cache.contains(&key))
+        };
+        if let Some(pending) = &self.client.pending {
+            match pending.kind {
+                ImageKind::Gif { .. } if is_cached(pending) => return Some(pending.clone()),
+                ImageKind::Gif { .. } => {}
+                // A PNG image replaces the GIF file.
+                ImageKind::Png => return None,
+            }
+        }
+        self.client
+            .current
+            .as_ref()
+            .filter(|current| matches!(current.kind, ImageKind::Gif { .. }))
+            .cloned()
+    }
+
+    /// Records the speed of a complete loop: for the header
+    /// `Animation-Stats`, and one time for each file in `/api/log`.
+    fn record_loop(&mut self, image: &ImageRef, speed: LoopSpeed) {
+        info!("GIF {}: {}", image.name, speed.text());
+        self.last_animation = Some((image.name.clone(), speed));
+        if self.logged_animation.as_deref() != Some(image.name.as_str()) {
+            self.logged_animation = Some(image.name.clone());
+            self.log("info", format!("GIF {}: {}", image.name, speed.text()));
+        }
+    }
+
+    fn clear_cache(&mut self) {
+        self.stop_player();
+        let Some(cache) = self.cache.as_mut() else {
+            self.settings_result = Some("cache: not mounted".to_owned());
+            return;
+        };
+        let count = cache.clear();
+        if let Some(image) = self.client.current.clone()
+            && matches!(image.kind, ImageKind::Gif { .. })
+        {
+            self.client.mark_pending(&image);
+            self.next_image = Instant::now();
+        }
+        info!("Cache: {count} files removed");
     }
 
     fn draw_server_message(&mut self) {
@@ -651,7 +985,10 @@ impl Controller {
             }
             ScreenKind::Server => {
                 let image = self.client.pending.clone().or(self.client.current.clone());
+                let is_cached_animation = self.animation_image().is_some();
                 match image {
+                    // The player shows the GIF file from the cache.
+                    Some(_) if is_cached_animation => Ok(()),
                     // The display does not keep the image of another
                     // screen: the client downloads it again.
                     Some(image) if self.client_running => {
@@ -768,7 +1105,7 @@ impl Controller {
             self.no_station_since = Some(now);
         }
         if let Some(access_point) = &self.setup_access_point {
-            if access_point.opened.elapsed() >= SETUP_OPEN_TIME {
+            if access_point.opened.elapsed() >= SETUP_OPEN_TIME && !self.settings.needs_setup() {
                 self.close_setup_access_point();
             }
         } else if self
@@ -878,6 +1215,7 @@ impl Controller {
             Ok(()) => {
                 validation.is_valid = true;
                 info!("Automatic validation: the application is valid");
+                self.mount_cache();
             }
             Err(cause) => {
                 error!("Automatic validation: {cause:#}");
@@ -947,6 +1285,24 @@ impl Controller {
         status.heap_cycle_minimum = self.client.heap.all;
         status.uptime_seconds = self.uptime().as_secs();
         status.settings_result.clone_from(&self.settings_result);
+        status.capabilities = self.capabilities();
+        status.heap_animation = self.heap_animation;
+        status.cache = match (&self.cache, &self.cache_error) {
+            (Some(cache), _) => Some(cache.report()),
+            (None, Some(error)) => Some(format!("not mounted: {error}")),
+            (None, None) if self.validation.is_valid => Some("not mounted".to_owned()),
+            (None, None) => Some("not mounted before the validation".to_owned()),
+        };
+        status.animation = self.player.as_ref().map(|player| {
+            format!(
+                "{}: {} frames, {} loops, {} frames with the disposal previous",
+                player.key, player.frames_shown, player.loops, player.approximated_disposals
+            )
+        });
+        status.last_animation = self
+            .last_animation
+            .as_ref()
+            .map(|(name, speed)| format!("{name}: {}", speed.text()));
         if !self.store.is_open() && status.store_error.is_none() {
             status.store_error = Some("the NVS is not open".to_owned());
         }

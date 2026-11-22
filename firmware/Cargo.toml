@@ -16,6 +16,7 @@ esp-idf-svc = "=0.53.0"
 log = "0.4"
 minicube-device = { path = "device" }
 minicube-logic = { path = "logic" }
+sha2 = { version = "0.10", default-features = false }
 
 [profile.release]
 opt-level = "s"
@@ -39,6 +40,11 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package."miniz_oxide@0.8"]
+opt-level = 3
+
+# The SHA-256 of a GIF file and of a firmware image: approximately 1 MB
+# at each download.
+[profile.release.package.sha2]
 opt-level = 3
 
 [profile.dev]
