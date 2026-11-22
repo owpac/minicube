@@ -803,9 +803,9 @@ impl Controller {
         };
         let start = Instant::now();
         match self.client.install_firmware(update, &checks) {
-            Ok(label) => {
+            Ok((label, origin)) => {
                 let text = format!(
-                    "{}: written to {label} in {} s, restart",
+                    "{}: written to {label} in {} s (size from {origin}), restart",
                     update.version,
                     start.elapsed().as_secs()
                 );

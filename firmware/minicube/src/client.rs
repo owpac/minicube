@@ -574,8 +574,12 @@ impl Client {
     /// Downloads a firmware image and writes it to the other application
     /// partition, with the checks of `checks`. If the image is correct,
     /// it becomes the boot partition: the caller restarts the device.
-    /// Gives the label of the partition.
-    pub fn install_firmware(&mut self, update: &FirmwareUpdate, checks: &Checks) -> Result<String> {
+    /// Gives the label of the partition and the origin of the size.
+    pub fn install_firmware(
+        &mut self,
+        update: &FirmwareUpdate,
+        checks: &Checks,
+    ) -> Result<(String, String)> {
         let monitor = HeapMonitor::start();
         let result = self.install_steps(update, checks);
         let minimum = monitor.stop();
@@ -584,22 +588,47 @@ impl Client {
         result
     }
 
-    fn install_steps(&mut self, update: &FirmwareUpdate, checks: &Checks) -> Result<String> {
-        let length = self
+    fn install_steps(
+        &mut self,
+        update: &FirmwareUpdate,
+        checks: &Checks,
+    ) -> Result<(String, String)> {
+        let content_length = self
             .open_with_retry(&update.url)
-            .map_err(|error| anyhow!("{error}"))?
-            .context("the firmware response has no Content-Length")?;
-        if let Some(size) = update.size {
-            ensure!(
-                size == length as u64,
-                "the firmware has {length} bytes, the server gives {size} bytes"
-            );
-        }
+            .map_err(|error| anyhow!("{error}"))?;
         let connection = self.connection.as_mut().context("no connection")?;
-        ota::install_checked(length, checks, |buffer| {
+        // A chunked response has no Content-Length (seen with marbre
+        // behind Thruster): then the size comes from `firmware_size`.
+        // The SHA-256 checks the full image in the 2 cases.
+        let (length, origin) = match (content_length, update.size) {
+            (Some(length), Some(size)) => {
+                ensure!(
+                    size == length as u64,
+                    "the firmware has {length} bytes, the server gives {size} bytes"
+                );
+                (length, "Content-Length".to_owned())
+            }
+            (Some(length), None) => (length, "Content-Length".to_owned()),
+            (None, Some(size)) => {
+                let transfer = connection
+                    .header("Transfer-Encoding")
+                    .unwrap_or("-")
+                    .to_owned();
+                let length = usize::try_from(size)?;
+                (
+                    length,
+                    format!("firmware_size, no Content-Length (Transfer-Encoding: {transfer})"),
+                )
+            }
+            (None, None) => {
+                bail!("the firmware response has no Content-Length and no firmware_size")
+            }
+        };
+        let label = ota::install_checked(length, checks, |buffer| {
             feed_watchdog();
             Ok(connection.read(buffer)?)
-        })
+        })?;
+        Ok((label, origin))
     }
 
     /// Records that the display shows `image` (the first frame of a
@@ -649,16 +678,22 @@ impl Client {
         let start = std::time::Instant::now();
         let mut largest_block = Heap::internal().largest_block;
         let result = self.fetch_steps(cache, image, &key, sha256, keep, &mut largest_block);
-        if result.is_ok() {
+        if let Ok(has_length) = &result {
             self.last_download = Some(format!(
-                "{}: {} bytes in {} ms",
+                "{}: {} bytes in {} ms{}",
                 image.name,
                 image
                     .size
                     .map_or_else(|| "-".to_owned(), |size| size.to_string()),
-                start.elapsed().as_millis()
+                start.elapsed().as_millis(),
+                if *has_length {
+                    ""
+                } else {
+                    ", no Content-Length"
+                }
             ));
         }
+        let result = result.map(|_| ());
         let mut minimum = monitor.stop();
         minimum.largest_block = minimum.largest_block.min(largest_block);
         self.heap.image = Some(minimum);
@@ -682,7 +717,7 @@ impl Client {
         sha256: &[u8; trmnl::SHA256_BYTES],
         keep: Option<&str>,
         largest_block: &mut usize,
-    ) -> Result<(), ImageError> {
+    ) -> Result<bool, ImageError> {
         let limit = cache.max_file_bytes;
         if let Some(size) = image.size
             && size > limit
@@ -741,7 +776,7 @@ impl Client {
         match cache.finish(writer, key, sha256) {
             Ok(true) => {
                 info!("GIF {}: {bytes} bytes in the cache ({key})", image.name);
-                Ok(())
+                Ok(length.is_some())
             }
             Ok(false) => Err(ImageError::Network(anyhow!(
                 "the SHA-256 of the GIF file is not the SHA-256 of the response"
