@@ -19,3 +19,10 @@ profont = "0.7.0"
 
 [build-dependencies]
 embuild.workspace = true
+
+# LittleFS on the partition `spiffs`: the cache of the GIF files. The
+# ESP-IDF component manager downloads the component at the first build.
+# esp-idf-sys reads this list only in the root crate: the build tool
+# gives the name of this crate in ESP_IDF_SYS_ROOT_CRATE.
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "joltwallet/littlefs", version = "1.23.1" }
