@@ -8,6 +8,7 @@ from minicube_tools.firmware_build import (
     build_firmware_image,
     load_wifi_credentials,
     package_environment,
+    wifi_environment,
 )
 from minicube_tools.project import ProjectPaths
 
@@ -138,6 +139,8 @@ def test_package_environment_adds_the_settings_of_the_bench(
             f"{tmp_path / 'firmware/sdkconfig.defaults'};"
             f"{tmp_path / 'firmware/bench/sdkconfig.defaults'}"
         ),
+        "ESP_IDF_SYS_ROOT_CRATE": "minicube-bench",
+        "CARGO_WORKSPACE_DIR": str(tmp_path / "firmware"),
         "PATH": "/demo/bin",
     }
 
@@ -157,6 +160,8 @@ def test_package_environment_adds_the_settings_of_minicube(
             f"{tmp_path / 'firmware/sdkconfig.defaults'};"
             f"{tmp_path / 'firmware/minicube/sdkconfig.defaults'}"
         ),
+        "ESP_IDF_SYS_ROOT_CRATE": "minicube",
+        "CARGO_WORKSPACE_DIR": str(tmp_path / "firmware"),
         "PATH": "/demo/bin",
     }
 
@@ -169,3 +174,39 @@ def test_package_environment_refuses_missing_bench_settings(
 
     with pytest.raises(FirmwareBuildError, match=r"bench/sdkconfig\.defaults"):
         package_environment(paths, "minicube-bench", {})
+
+
+def test_wifi_environment_removes_the_wifi_of_minicube() -> None:
+    credentials = WifiCredentials(
+        ssid="demo-network", password="demo-password"
+    )
+    environment = {
+        "MINICUBE_WIFI_SSID": "shell-network",
+        "MINICUBE_WIFI_PASSWORD": "shell-password",
+        "PATH": "/demo/bin",
+    }
+
+    result = wifi_environment("minicube", credentials, environment)
+
+    assert result == {"PATH": "/demo/bin"}
+
+
+def test_wifi_environment_adds_the_wifi_of_the_rescue_firmware() -> None:
+    credentials = WifiCredentials(
+        ssid="demo-network", password="demo-password"
+    )
+
+    result = wifi_environment(
+        "minicube-rescue", credentials, {"PATH": "/demo/bin"}
+    )
+
+    assert result == {
+        "MINICUBE_WIFI_SSID": "demo-network",
+        "MINICUBE_WIFI_PASSWORD": "demo-password",
+        "PATH": "/demo/bin",
+    }
+
+
+def test_wifi_environment_refuses_the_bench_without_wifi() -> None:
+    with pytest.raises(FirmwareBuildError, match="needs the Wi-Fi network"):
+        wifi_environment("minicube-bench", None, {})

@@ -16,6 +16,7 @@ from minicube_tools.download import download_file
 from minicube_tools.errors import MinicubeError
 from minicube_tools.firmware_build import (
     FIRMWARE_PACKAGES,
+    WIFI_PACKAGES,
     build_firmware_image,
     load_wifi_credentials,
 )
@@ -266,7 +267,9 @@ def _run_rust_run(paths: ProjectPaths, command: Sequence[str]) -> int:
 
 
 def _run_firmware_build(paths: ProjectPaths, package: str) -> int:
-    credentials = load_wifi_credentials(paths.device_configuration)
+    credentials = None
+    if package in WIFI_PACKAGES:
+        credentials = load_wifi_credentials(paths.device_configuration)
     firmware_image = build_firmware_image(
         paths, package, credentials, rust_environment(paths, os.environ)
     )
