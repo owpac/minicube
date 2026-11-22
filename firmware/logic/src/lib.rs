@@ -4,6 +4,7 @@
 //! depends on the network. Thus its tests run on the computer:
 //! `cargo test -p minicube-logic --target aarch64-apple-darwin`.
 
+pub mod animation;
 pub mod boot;
 pub mod button;
 pub mod cycle;
