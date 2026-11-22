@@ -13,3 +13,5 @@ esp-idf-svc.workspace = true
 log.workspace = true
 # Inflate for the PNG decoder of png.rs.
 miniz_oxide = { version = "0.8", default-features = false }
+# SHA-256 of an image from a server, before esp_ota_end.
+sha2.workspace = true

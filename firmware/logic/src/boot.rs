@@ -11,6 +11,24 @@
 
 /// Number of abnormal restarts in a row that start the safe mode.
 pub const CRASH_LIMIT: u8 = 3;
+/// A new version with the automatic validation goes back to the
+/// previous version if it is not valid after this time. The automatic
+/// validation needs 2 minutes: the limit leaves time for some errors of
+/// the server.
+pub const VALIDATION_LIMIT_SECONDS: u64 = 15 * 60;
+
+/// True if the running application must give up and start the previous
+/// application: it is "pending verify", it validates itself (not the
+/// first manual installation), and it is not valid after
+/// `VALIDATION_LIMIT_SECONDS`.
+pub fn must_roll_back(
+    is_pending_verify: bool,
+    is_automatic: bool,
+    is_valid: bool,
+    uptime_seconds: u64,
+) -> bool {
+    is_pending_verify && is_automatic && !is_valid && uptime_seconds >= VALIDATION_LIMIT_SECONDS
+}
 
 /// Reset reason, from `esp_reset_reason`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,6 +130,15 @@ mod tests {
             start(Some(previous), Reset::Software),
             (Mode::Normal, Record::default())
         );
+    }
+
+    #[test]
+    fn a_new_version_without_validation_goes_back_after_15_minutes() {
+        assert!(!must_roll_back(true, true, false, 14 * 60));
+        assert!(must_roll_back(true, true, false, 15 * 60));
+        assert!(!must_roll_back(true, true, true, 60 * 60));
+        assert!(!must_roll_back(true, false, false, 60 * 60));
+        assert!(!must_roll_back(false, true, false, 60 * 60));
     }
 
     #[test]

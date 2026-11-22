@@ -125,6 +125,8 @@ pub struct Status {
     pub last_animation: Option<String>,
     /// Smallest free RAM after a frame of a GIF file.
     pub heap_animation: Option<HeapMinimum>,
+    /// Result of the last firmware update from the server.
+    pub update_result: Option<String>,
 }
 
 pub type Shared = Arc<Mutex<Status>>;
@@ -256,6 +258,11 @@ impl Status {
         let _ = writeln!(text, "Image: {}", optional(&self.image));
         let _ = writeln!(text, "Pending image: {}", optional(&self.pending_image));
         let _ = writeln!(text, "Capabilities: {}", optional(&self.capabilities));
+        let _ = writeln!(
+            text,
+            "Last firmware update: {}",
+            optional(&self.update_result)
+        );
         let _ = writeln!(text, "GIF cache: {}", optional(&self.cache));
         let _ = writeln!(text, "GIF player: {}", optional(&self.animation));
         let _ = writeln!(text, "Last GIF loop: {}", optional(&self.last_animation));

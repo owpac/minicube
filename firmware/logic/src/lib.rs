@@ -9,6 +9,7 @@ pub mod boot;
 pub mod button;
 pub mod cache;
 pub mod cycle;
+pub mod firmware;
 pub mod form;
 pub mod night;
 pub mod settings;

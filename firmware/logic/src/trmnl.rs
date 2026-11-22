@@ -103,6 +103,29 @@ pub struct DisplayResponse {
     /// Extension of marbre: the SHA-256 of the image, in hexadecimal.
     #[serde(default, deserialize_with = "text_or_none")]
     pub image_sha256: Option<String>,
+    /// Extension of marbre: the version of the firmware update.
+    #[serde(default, deserialize_with = "text_or_none")]
+    pub firmware_version: Option<String>,
+    /// Extension of marbre: the size of the firmware image in bytes.
+    #[serde(default, deserialize_with = "number_or_text")]
+    pub firmware_size: Option<u64>,
+    /// Extension of marbre: the SHA-256 of the firmware image, in
+    /// hexadecimal.
+    #[serde(default, deserialize_with = "text_or_none")]
+    pub firmware_sha256: Option<String>,
+}
+
+/// Largest version text: `esp_app_desc_t` has 32 bytes with the NUL
+/// character.
+pub const MAX_VERSION_BYTES: usize = 31;
+
+/// A firmware update of the server (extension `ota` of marbre).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FirmwareUpdate {
+    pub url: String,
+    pub version: String,
+    pub size: Option<u64>,
+    pub sha256: [u8; SHA256_BYTES],
 }
 
 /// Format of the image of a response.
@@ -154,6 +177,37 @@ impl DisplayResponse {
         let url = self.image_url.as_deref().filter(|url| !url.is_empty())?;
         let name = self.filename.as_deref().filter(|name| !name.is_empty())?;
         Some((url, name))
+    }
+
+    /// The firmware update of the response. `Ok(None)` without
+    /// `update_firmware`. An error if `update_firmware` is true but the
+    /// URL, the version or the SHA-256 is missing or not correct.
+    pub fn firmware_update(&self) -> Result<Option<FirmwareUpdate>, String> {
+        if !self.update_firmware {
+            return Ok(None);
+        }
+        let url = self
+            .firmware_url
+            .as_deref()
+            .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+            .ok_or("update_firmware without a correct firmware_url")?;
+        let version = self
+            .firmware_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|version| (1..=MAX_VERSION_BYTES).contains(&version.len()))
+            .ok_or("update_firmware without a correct firmware_version")?;
+        let sha256 = self
+            .firmware_sha256
+            .as_deref()
+            .and_then(parse_sha256)
+            .ok_or("update_firmware without a correct firmware_sha256")?;
+        Ok(Some(FirmwareUpdate {
+            url: url.to_owned(),
+            version: version.to_owned(),
+            size: self.firmware_size,
+            sha256,
+        }))
     }
 
     /// The TRMNL firmware knows the status 202 (the device is not
@@ -386,6 +440,42 @@ mod tests {
         assert!(response.image_kind().is_err());
         assert_eq!(parse_sha256(&"g".repeat(64)), None);
         assert_eq!(parse_sha256(&"a".repeat(63)), None);
+    }
+
+    #[test]
+    fn parses_a_firmware_update_of_marbre() {
+        let response = parse_display(
+            br#"{"status":0,"update_firmware":true,
+                "firmware_url":"https://marbre.example/firmware/t",
+                "firmware_version":"0.4.1","firmware_size":1490032,
+                "firmware_sha256":"00ff0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e"}"#,
+        )
+        .unwrap();
+
+        let update = response.firmware_update().unwrap().unwrap();
+
+        assert_eq!(update.url, "https://marbre.example/firmware/t");
+        assert_eq!(update.version, "0.4.1");
+        assert_eq!(update.size, Some(1_490_032));
+        assert_eq!(update.sha256[1], 0xff);
+    }
+
+    #[test]
+    fn a_firmware_update_needs_all_its_fields() {
+        let without_update = parse_display(DISPLAY.as_bytes()).unwrap();
+        let without_sha256 = parse_display(
+            br#"{"update_firmware":true,"firmware_url":"https://a/f","firmware_version":"1"}"#,
+        )
+        .unwrap();
+        let without_version = parse_display(
+            br#"{"update_firmware":true,"firmware_url":"https://a/f","firmware_version":7,
+                "firmware_sha256":"00ff0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e"}"#,
+        )
+        .unwrap();
+
+        assert_eq!(without_update.firmware_update(), Ok(None));
+        assert!(without_sha256.firmware_update().is_err());
+        assert!(without_version.firmware_update().is_err());
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! Write of an application image to the other application partition.
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use esp_idf_svc::sys::{self, EspError, esp};
+use sha2::{Digest, Sha256};
 
 use crate::system::{self, Partition};
 
@@ -116,6 +117,16 @@ pub fn mark_valid() -> Result<()> {
     Ok(())
 }
 
+/// Marks the running application as invalid and restarts: the
+/// bootloader starts the previous application. The function returns
+/// only if ESP-IDF refuses, for example if the running application is
+/// not "pending verify".
+pub fn roll_back() -> Result<()> {
+    // SAFETY: the function has no precondition.
+    esp!(unsafe { sys::esp_ota_mark_app_invalid_rollback_and_reboot() })?;
+    Ok(())
+}
+
 /// Makes the other application partition the boot partition.
 ///
 /// Returns the label of the partition.
@@ -129,12 +140,44 @@ pub fn select_other_app() -> Result<String> {
     Ok(label)
 }
 
+/// Checks of an image from a server, before the boot partition
+/// changes.
+pub struct Checks<'a> {
+    /// Number of first bytes that `check_header` receives.
+    pub header_bytes: usize,
+    /// Checks the first bytes of the image, before the first flash
+    /// write. For example, it compares the version of the image with
+    /// the version that the server gives.
+    pub check_header: &'a dyn Fn(&[u8]) -> Result<()>,
+    /// SHA-256 of the full image. The function compares it before
+    /// `esp_ota_end`.
+    pub sha256: [u8; 32],
+}
+
 /// Writes an application image of `length` bytes to the other
 /// application partition, then makes it the boot partition.
 ///
 /// `read` gives the next bytes of the image. Returns the label of the
 /// partition.
-pub fn install(length: usize, mut read: impl FnMut(&mut [u8]) -> Result<usize>) -> Result<String> {
+pub fn install(length: usize, read: impl FnMut(&mut [u8]) -> Result<usize>) -> Result<String> {
+    write_image(length, None, read)
+}
+
+/// `install` with the checks of an image from a server. If a check
+/// does not pass, the boot partition does not change.
+pub fn install_checked(
+    length: usize,
+    checks: &Checks,
+    read: impl FnMut(&mut [u8]) -> Result<usize>,
+) -> Result<String> {
+    write_image(length, Some(checks), read)
+}
+
+fn write_image(
+    length: usize,
+    checks: Option<&Checks>,
+    mut read: impl FnMut(&mut [u8]) -> Result<usize>,
+) -> Result<String> {
     let partition = system::other_app_partition().context("no other application partition")?;
     let label = system::label(partition);
     ensure!(
@@ -144,9 +187,13 @@ pub fn install(length: usize, mut read: impl FnMut(&mut [u8]) -> Result<usize>) 
     );
 
     // Examine the image header before the first flash write.
+    let header_bytes = checks
+        .map_or(IMAGE_HEADER_SIZE, |checks| checks.header_bytes)
+        .clamp(IMAGE_HEADER_SIZE, CHUNK_SIZE)
+        .min(length);
     let mut buffer = vec![0u8; CHUNK_SIZE];
     let mut received = 0;
-    while received < IMAGE_HEADER_SIZE {
+    while received < header_bytes {
         let count = read(&mut buffer[received..])?;
         ensure!(count > 0, "the body stopped in the image header");
         received += count;
@@ -156,14 +203,30 @@ pub fn install(length: usize, mut read: impl FnMut(&mut [u8]) -> Result<usize>) 
         buffer[0] == IMAGE_MAGIC && chip_id == ESP32_CHIP_ID,
         "the body is not an ESP32 application image",
     );
+    if let Some(checks) = checks {
+        (checks.check_header)(&buffer[..received])?;
+    }
 
+    let mut hasher = Sha256::new();
+    hasher.update(&buffer[..received]);
     let mut update = OtaUpdate::begin(partition)?;
     update.write(&buffer[..received])?;
     while received < length {
         let count = read(&mut buffer)?;
         ensure!(count > 0, "the body stopped after {received} bytes");
+        ensure!(
+            received + count <= length,
+            "the body has more than {length} bytes"
+        );
         update.write(&buffer[..count])?;
+        hasher.update(&buffer[..count]);
         received += count;
+    }
+    if let Some(checks) = checks
+        && hasher.finalize().as_slice() != checks.sha256.as_slice()
+    {
+        // The drop of `update` calls esp_ota_abort.
+        bail!("the SHA-256 of the image is not the SHA-256 of the server");
     }
     update
         .finish()

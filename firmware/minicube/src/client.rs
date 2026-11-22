@@ -21,10 +21,11 @@ use esp_idf_svc::http::client::{Configuration, EspHttpConnection};
 use esp_idf_svc::sys;
 use log::{info, warn};
 use minicube_device::memory::{self, Heap};
+use minicube_device::ota::{self, Checks};
 use minicube_device::png::{self, Decoder};
 use minicube_logic::cache as cache_rules;
 use minicube_logic::cycle::{Health, needs_download};
-use minicube_logic::trmnl::{self, DisplayResponse, ImageKind, LogEntry};
+use minicube_logic::trmnl::{self, DisplayResponse, FirmwareUpdate, ImageKind, LogEntry};
 
 use crate::cache::Cache;
 use crate::screen::{HEIGHT, STRIP_PIXELS, STRIP_ROWS, Screen, WIDTH};
@@ -147,6 +148,8 @@ pub struct Client {
     /// Name of the last image with a format error.
     refused: Option<String>,
     pub ignored: Vec<String>,
+    /// Firmware update of the last response (extension `ota`).
+    pub update: Option<FirmwareUpdate>,
     image_timeout: Duration,
     pub refresh_seconds: u64,
     keep_decoder: bool,
@@ -186,6 +189,7 @@ impl Client {
             pending: None,
             refused: None,
             ignored: Vec::new(),
+            update: None,
             image_timeout: Duration::from_secs(trmnl::DEFAULT_IMAGE_TIMEOUT_SECONDS),
             refresh_seconds: trmnl::DEFAULT_REFRESH_SECONDS,
             keep_decoder: false,
@@ -458,7 +462,7 @@ impl Client {
         image: &ImageRef,
         largest_block: &mut usize,
     ) -> Result<(), ImageError> {
-        let length = self.open_with_retry(image)?;
+        let length = self.open_with_retry(&image.url)?;
         if let Some(length) = length
             && length > MAX_IMAGE_BYTES
         {
@@ -564,6 +568,37 @@ impl Client {
         Ok(())
     }
 
+    /// Downloads a firmware image and writes it to the other application
+    /// partition, with the checks of `checks`. If the image is correct,
+    /// it becomes the boot partition: the caller restarts the device.
+    /// Gives the label of the partition.
+    pub fn install_firmware(&mut self, update: &FirmwareUpdate, checks: &Checks) -> Result<String> {
+        let monitor = HeapMonitor::start();
+        let result = self.install_steps(update, checks);
+        let minimum = monitor.stop();
+        self.record_all(minimum);
+        self.close();
+        result
+    }
+
+    fn install_steps(&mut self, update: &FirmwareUpdate, checks: &Checks) -> Result<String> {
+        let length = self
+            .open_with_retry(&update.url)
+            .map_err(|error| anyhow!("{error}"))?
+            .context("the firmware response has no Content-Length")?;
+        if let Some(size) = update.size {
+            ensure!(
+                size == length as u64,
+                "the firmware has {length} bytes, the server gives {size} bytes"
+            );
+        }
+        let connection = self.connection.as_mut().context("no connection")?;
+        ota::install_checked(length, checks, |buffer| {
+            feed_watchdog();
+            Ok(connection.read(buffer)?)
+        })
+    }
+
     /// Records that the display shows `image` (the first frame of a
     /// GIF file).
     pub fn mark_shown(&mut self, image: &ImageRef) {
@@ -642,7 +677,7 @@ impl Client {
                 "the GIF file has {size} bytes, the limit is {limit}"
             )));
         }
-        let length = self.open_with_retry(image)?;
+        let length = self.open_with_retry(&image.url)?;
         if let Some(length) = length
             && length as u64 > limit
         {
@@ -703,29 +738,29 @@ impl Client {
 
     /// Sends the image request, on the connection of the API if the
     /// image is on the same server. Gives the `Content-Length`.
-    fn open_with_retry(&mut self, image: &ImageRef) -> Result<Option<usize>, ImageError> {
-        // The connection keeps the headers of the API: only an image of
+    fn open_with_retry(&mut self, url: &str) -> Result<Option<usize>, ImageError> {
+        // The connection keeps the headers of the API: only a file of
         // the same server can use it.
         let origin = format!("{}/", self.server_url);
-        if !image.url.starts_with(&origin) {
+        if !url.starts_with(&origin) {
             self.close();
         }
         // The server can close the connection of /api/display: then one
         // more attempt with a new connection.
         let is_reused = self.connection.is_some();
-        match self.open_image(image) {
+        match self.open_url(url) {
             Ok(length) => Ok(length),
             Err(OpenError::Transport(error)) if is_reused => {
-                warn!("Image: {error:#}, new connection");
+                warn!("Download: {error:#}, new connection");
                 self.close();
-                self.open_image(image).map_err(OpenError::into_image_error)
+                self.open_url(url).map_err(OpenError::into_image_error)
             }
             Err(error) => Err(error.into_image_error()),
         }
     }
 
-    /// Sends the image request. Gives the `Content-Length`.
-    fn open_image(&mut self, image: &ImageRef) -> Result<Option<usize>, OpenError> {
+    /// Sends the request of a file. Gives the `Content-Length`.
+    fn open_url(&mut self, url: &str) -> Result<Option<usize>, OpenError> {
         let timeout = self.image_timeout;
         let connection = match self.connection.as_mut() {
             Some(connection) => {
@@ -743,20 +778,17 @@ impl Client {
         };
         feed_watchdog();
         connection
-            .initiate_request(Method::Get, &image.url, &[])
-            .with_context(|| format!("GET {}", image.url))
+            .initiate_request(Method::Get, url, &[])
+            .with_context(|| format!("GET {}", url))
             .map_err(OpenError::Transport)?;
         feed_watchdog();
         connection
             .initiate_response()
-            .with_context(|| format!("GET {}: no response", image.url))
+            .with_context(|| format!("GET {}: no response", url))
             .map_err(OpenError::Transport)?;
         let status = connection.status();
         if status != 200 {
-            return Err(OpenError::Status(format!(
-                "GET {}: status {status}",
-                image.url
-            )));
+            return Err(OpenError::Status(format!("GET {}: status {status}", url)));
         }
         Ok(connection
             .header("Content-Length")
@@ -807,11 +839,12 @@ impl Client {
 
     fn note_ignored(&mut self, response: &DisplayResponse) {
         let mut ignored = Vec::new();
-        if response.update_firmware {
-            ignored.push(format!(
-                "update_firmware (firmware_url {})",
-                response.firmware_url.as_deref().unwrap_or("-")
-            ));
+        match response.firmware_update() {
+            Ok(update) => self.update = update,
+            Err(text) => {
+                self.update = None;
+                ignored.push(text);
+            }
         }
         if response.reset_firmware {
             ignored.push("reset_firmware".to_owned());

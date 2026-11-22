@@ -16,10 +16,12 @@ use minicube_device::network::{Credentials, Link, Network};
 use minicube_device::ota::{self, State};
 use minicube_device::system;
 use minicube_logic::animation::{AnimationError, LoopSpeed, stats_header};
+use minicube_logic::boot as boot_rules;
 use minicube_logic::button::Event;
 use minicube_logic::cycle::{MIN_REQUEST_GAP_SECONDS, SETUP_RETRY_SECONDS};
+use minicube_logic::firmware;
 use minicube_logic::settings::{self, Settings};
-use minicube_logic::trmnl::{self, ImageKind, header};
+use minicube_logic::trmnl::{self, FirmwareUpdate, ImageKind, header};
 
 use crate::animation::{self, Player};
 use crate::backlight::Backlight;
@@ -69,6 +71,9 @@ const PLAYER_RESERVE: usize = 16 * 1024;
 /// Time to the next attempt of the player after an error that does not
 /// come from the file, for example not sufficient RAM.
 const PLAYER_RETRY: Duration = Duration::from_secs(30);
+/// Time to the next attempt of a firmware update after an error. marbre
+/// also sends an update at most one time in 10 minutes.
+const UPDATE_RETRY: Duration = Duration::from_secs(10 * 60);
 
 struct SetupAccessPoint {
     password: String,
@@ -155,6 +160,11 @@ struct Controller {
     max_firmware_bytes: Option<u32>,
     /// Smallest free RAM after a frame of a GIF file.
     heap_animation: Option<HeapMinimum>,
+    /// Version and time of the last firmware update that did not
+    /// complete.
+    failed_update: Option<(String, Instant)>,
+    /// Result of the last firmware update, for the report.
+    update_result: Option<String>,
 }
 
 pub fn run() -> Result<()> {
@@ -305,6 +315,8 @@ pub fn run() -> Result<()> {
         logged_animation: None,
         max_firmware_bytes: system::other_app_partition().map(|partition| partition.size),
         heap_animation: None,
+        failed_update: None,
+        update_result: None,
     };
     if controller.validation.is_valid {
         controller.mount_cache();
@@ -559,9 +571,11 @@ impl Controller {
     }
 
     /// The capabilities of the firmware for the header `Capabilities`.
+    /// ESP-IDF refuses an OTA update while the application is "pending
+    /// verify": the firmware announces `ota` only when it is valid.
     fn capabilities(&self) -> Option<String> {
         let has_gif = self.cache.as_ref().is_some_and(Cache::is_usable);
-        trmnl::capabilities(has_gif, false)
+        trmnl::capabilities(has_gif, self.validation.is_valid)
     }
 
     /// Headers of the extensions of marbre.
@@ -649,6 +663,15 @@ impl Controller {
                 self.last_error = None;
                 self.next_display = now + Duration::from_secs(self.client.refresh_seconds);
                 self.last_request_text = Some(format!("{outcome:?}"));
+                if let Some(update) = self.client.update.take()
+                    && self.should_update(&update)
+                {
+                    // The update restarts the device if it is correct.
+                    self.do_firmware_update(&update);
+                    if system::is_restart_requested() {
+                        return;
+                    }
+                }
                 match outcome {
                     DisplayOutcome::NewImage(image) => {
                         if with_image && self.visible == Some(ScreenKind::Server) {
@@ -727,6 +750,81 @@ impl Controller {
         }
         self.log_error(text.clone());
         self.last_error = Some(text);
+    }
+
+    /// True if the firmware installs `update` now.
+    fn should_update(&mut self, update: &FirmwareUpdate) -> bool {
+        if update.version == APP.version {
+            return false;
+        }
+        if !self.validation.is_valid {
+            self.update_result = Some(format!(
+                "{}: not before the validation of this version",
+                update.version
+            ));
+            return false;
+        }
+        let is_waiting = self.failed_update.as_ref().is_some_and(|(version, time)| {
+            *version == update.version && time.elapsed() < UPDATE_RETRY
+        });
+        !is_waiting
+    }
+
+    /// Downloads the firmware of `update`, writes it to the other
+    /// application partition, and restarts the device.
+    fn do_firmware_update(&mut self, update: &FirmwareUpdate) {
+        self.stop_player();
+        info!("Firmware update to {}", update.version);
+        let lines = [
+            "Firmware update".to_owned(),
+            format!("{} to {}", APP.version, update.version),
+            "Do not cut the power.".to_owned(),
+        ];
+        if let Some(screen) = &mut self.screen
+            && let Err(cause) = screen.show_lines("minicube", &lines)
+        {
+            self.display_error = Some(format!("{cause:#}"));
+        }
+        // The display shows the text, not the image.
+        self.visible = None;
+        let version = update.version.clone();
+        let check_header = move |header: &[u8]| -> Result<()> {
+            let image_version = firmware::image_version(header).map_err(anyhow::Error::msg)?;
+            anyhow::ensure!(
+                image_version == version,
+                "the image has the version {image_version}, the server gives {version}"
+            );
+            Ok(())
+        };
+        let checks = ota::Checks {
+            header_bytes: firmware::HEADER_BYTES,
+            check_header: &check_header,
+            sha256: update.sha256,
+        };
+        let start = Instant::now();
+        match self.client.install_firmware(update, &checks) {
+            Ok(label) => {
+                let text = format!(
+                    "{}: written to {label} in {} s, restart",
+                    update.version,
+                    start.elapsed().as_secs()
+                );
+                info!("Firmware update {text}");
+                self.update_result = Some(text);
+                if let Some(screen) = &mut self.screen {
+                    let lines = ["Firmware update".to_owned(), "Restart...".to_owned()];
+                    let _ = screen.show_lines("minicube", &lines);
+                }
+                system::request_restart();
+            }
+            Err(cause) => {
+                let text = format!("{}: {cause:#}", update.version);
+                warn!("Firmware update {text}");
+                self.failed_update = Some((update.version.clone(), Instant::now()));
+                self.log_error(format!("firmware update {text}"));
+                self.update_result = Some(text);
+            }
+        }
     }
 
     /// Downloads a GIF file into the cache. The cache keeps the file on
@@ -1206,6 +1304,23 @@ impl Controller {
     }
 
     fn tick_validation(&mut self) {
+        let must_roll_back = boot_rules::must_roll_back(
+            self.validation.at_start == State::PendingVerify,
+            self.validation.is_automatic,
+            self.validation.is_valid,
+            self.uptime().as_secs(),
+        );
+        if must_roll_back {
+            let text = "no validation after 15 min: the previous firmware starts";
+            error!("{text}");
+            trace::fault(text);
+            // This restart is not a crash.
+            boot::mark_requested();
+            if let Err(cause) = ota::roll_back() {
+                error!("Rollback: {cause:#}");
+                self.last_error = Some(format!("rollback: {cause:#}"));
+            }
+        }
         let validation = &mut self.validation;
         if validation.is_valid
             || validation.at_start != State::PendingVerify
@@ -1293,6 +1408,7 @@ impl Controller {
         status.uptime_seconds = self.uptime().as_secs();
         status.settings_result.clone_from(&self.settings_result);
         status.capabilities = self.capabilities();
+        status.update_result.clone_from(&self.update_result);
         status.heap_animation = self.heap_animation;
         status.cache = match (&self.cache, &self.cache_error) {
             (Some(cache), _) => Some(cache.report()),
