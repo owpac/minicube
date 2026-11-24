@@ -2,8 +2,9 @@
 //!
 //! Sources: the API client of `trmnl-firmware` 1.8.20, the controllers
 //! of larapaper 0.48.0 (`docs/larapaper.md`), and `docs/protocol.md` of
-//! marbre for the extensions: the header `Capabilities`, the GIF files
-//! and the fields `image_type`, `image_size` and `image_sha256`.
+//! marbre for the extensions: the header `Capabilities`, the GIF files,
+//! the fields `image_type`, `image_size` and `image_sha256`, and the
+//! headers of the device profile.
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -11,6 +12,12 @@ use serde_json::Value;
 /// Name of the device model in larapaper. Auto-Join selects the model
 /// with this name from the header `model-id`.
 pub const MODEL: &str = "minicube";
+/// Name of the model in the UI of marbre: the value of the header
+/// `Model-Name`. marbre accepts 60 characters or less.
+pub const MODEL_NAME: &str = "Minicube";
+/// Colors of the screen: the value of the header `Color-Mode`. marbre
+/// accepts `rgb` (color) or `gray`.
+pub const COLOR_MODE: &str = "rgb";
 pub const WIDTH: u16 = 240;
 pub const HEIGHT: u16 = 240;
 /// Limits of the time to the next `/api/display` request, in seconds.
@@ -43,6 +50,87 @@ pub mod header {
     pub const MAX_FIRMWARE_BYTES: &str = "Max-Firmware-Bytes";
     /// The measured speed of the last loop of a GIF file.
     pub const ANIMATION_STATS: &str = "Animation-Stats";
+    /// The name of the model in the UI of marbre.
+    pub const MODEL_NAME: &str = "Model-Name";
+    /// The colors of the screen: `rgb` or `gray`.
+    pub const COLOR_MODE: &str = "Color-Mode";
+    /// The memory and the application partitions of the device. Only
+    /// `/api/display` sends this header.
+    pub const DEVICE_STATUS: &str = "Device-Status";
+}
+
+/// Largest partition label in the header `Device-Status`. ESP-IDF also
+/// keeps 16 characters or less.
+const MAX_PARTITION_LABEL_BYTES: usize = 16;
+/// Characters of a version in the header `Device-Status`, other than
+/// the letters and the digits.
+const VERSION_CHARACTERS: &str = ".-+_";
+
+/// State of the device for the header `Device-Status`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeviceStatus<'a> {
+    /// The time since the start, in seconds.
+    pub uptime_seconds: u64,
+    /// The free internal RAM, in bytes.
+    pub heap_bytes: usize,
+    /// The largest free block of the internal RAM, in bytes.
+    pub max_alloc_bytes: usize,
+    /// The label of the application partition that runs, for example
+    /// `app0`.
+    pub partition: Option<&'a str>,
+    /// The version of the other application partition.
+    pub other_version: Option<&'a str>,
+    /// The version of the application that went back to the previous
+    /// application.
+    pub rejected_version: Option<&'a str>,
+}
+
+impl DeviceStatus<'_> {
+    /// Value of the header `Device-Status`, for example
+    /// `uptime=86400; heap=98000; max_alloc=54000; partition=app0`.
+    /// The value does not contain a text field that is not correct:
+    /// marbre then keeps the other fields.
+    pub fn header_value(&self) -> String {
+        let mut fields = vec![
+            format!("uptime={}", self.uptime_seconds),
+            format!("heap={}", self.heap_bytes),
+            format!("max_alloc={}", self.max_alloc_bytes),
+        ];
+        if let Some(label) = self.partition.filter(|label| is_partition_label(label)) {
+            fields.push(format!("partition={label}"));
+        }
+        let versions = [
+            ("other_version", self.other_version),
+            ("rejected_version", self.rejected_version),
+        ];
+        for (name, version) in versions {
+            if let Some(version) = version.filter(|version| is_header_version(version)) {
+                fields.push(format!("{name}={version}"));
+            }
+        }
+        fields.join("; ")
+    }
+}
+
+/// True if a partition label can go in the header `Device-Status`:
+/// 1 to 16 letters, digits or `_`.
+fn is_partition_label(label: &str) -> bool {
+    (1..=MAX_PARTITION_LABEL_BYTES).contains(&label.len())
+        && label
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '_')
+}
+
+/// True if a version can go in the header `Device-Status`: 1 to 31
+/// letters, digits, `.`, `-`, `+` or `_`, with a letter or a digit
+/// first, as marbre accepts. The version of a partition comes from the
+/// flash, and `;` or `=` would change the other fields.
+fn is_header_version(version: &str) -> bool {
+    (1..=MAX_VERSION_BYTES).contains(&version.len())
+        && version.starts_with(|character: char| character.is_ascii_alphanumeric())
+        && version.chars().all(|character| {
+            character.is_ascii_alphanumeric() || VERSION_CHARACTERS.contains(character)
+        })
 }
 
 /// Value of the header `Capabilities`. `None` if the firmware has no
@@ -484,6 +572,75 @@ mod tests {
         assert_eq!(capabilities(true, false).as_deref(), Some("gif"));
         assert_eq!(capabilities(false, true).as_deref(), Some("ota"));
         assert_eq!(capabilities(false, false), None);
+    }
+
+    #[test]
+    fn the_device_status_has_the_format_of_marbre() {
+        let status = DeviceStatus {
+            uptime_seconds: 86_400,
+            heap_bytes: 98_000,
+            max_alloc_bytes: 54_000,
+            partition: Some("app0"),
+            other_version: Some("0.4.3"),
+            rejected_version: Some("0.4.1"),
+        };
+
+        // The example of the section "Device profile" of docs/protocol.md
+        // of marbre.
+        assert_eq!(
+            status.header_value(),
+            "uptime=86400; heap=98000; max_alloc=54000; partition=app0; \
+             other_version=0.4.3; rejected_version=0.4.1"
+        );
+    }
+
+    #[test]
+    fn the_device_status_has_only_the_known_fields() {
+        let status = DeviceStatus {
+            uptime_seconds: 5,
+            heap_bytes: 1,
+            max_alloc_bytes: 2,
+            ..DeviceStatus::default()
+        };
+
+        assert_eq!(status.header_value(), "uptime=5; heap=1; max_alloc=2");
+    }
+
+    #[test]
+    fn the_device_status_does_not_contain_a_bad_text_field() {
+        let long_label = "a".repeat(17);
+        let long_version = "1".repeat(32);
+        let bad_fields = [
+            (Some("app 0"), Some("0.4.3; partition=x"), Some("")),
+            (Some(long_label.as_str()), Some("0.4.3\r\nX: 1"), Some("é")),
+            (Some(""), Some(long_version.as_str()), Some("0.4=1")),
+            (None, Some(".4.3"), Some("-1")),
+        ];
+
+        for (partition, other_version, rejected_version) in bad_fields {
+            let status = DeviceStatus {
+                partition,
+                other_version,
+                rejected_version,
+                ..DeviceStatus::default()
+            };
+            assert_eq!(status.header_value(), "uptime=0; heap=0; max_alloc=0");
+        }
+        let status = DeviceStatus {
+            partition: Some("ota_1"),
+            other_version: Some("2026.11.1-rc.1+b"),
+            rejected_version: Some("1".repeat(31).as_str()),
+            ..DeviceStatus::default()
+        }
+        .header_value();
+        assert_eq!(
+            status,
+            format!(
+                "uptime=0; heap=0; max_alloc=0; partition=ota_1; \
+                 other_version=2026.11.1-rc.1+b; rejected_version={}",
+                "1".repeat(31)
+            )
+        );
     }
 
     #[test]

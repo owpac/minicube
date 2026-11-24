@@ -96,8 +96,25 @@ The client sends `POST /api/log` on the open connection after a correct `/api/di
 | `Max-Animation-Bytes` | The largest GIF file of the cache: (size of LittleFS - 256 KiB - 128 KiB) / 2, thus 1 736 704 on the Cube-Max. Only if the cache works. |
 | `Max-Firmware-Bytes` | The size of the other application partition: 2 228 224 on the Cube-Max. |
 | `Animation-Stats` | The measured speed of the last complete loop of a GIF file: `filename=<name>; frames=<count>; frame_ms=<average time>; max_frame_ms=<largest time>; fps=<frames for each second>`. Only after a loop. |
+| `Model-Name` | `Minicube`: the name of the model in the UI of marbre. |
+| `Color-Mode` | `rgb`: the screen shows colors. |
+| `Device-Status` | The state of the device: `uptime=<seconds>; heap=<bytes>; max_alloc=<bytes>; partition=<label>; other_version=<version>; rejected_version=<version>`. Only with `/api/display`. |
 
-The firmware sends the headers with `/api/setup` and `/api/display`. The 3 limits are exact limits of the firmware: above them, the firmware refuses the file. The speed of a GIF file depends on its content, thus the firmware measures it. marbre uses these headers to adapt the model of the device and its GIF files.
+The firmware sends these headers with `/api/setup` and `/api/display`, but it sends `Device-Status` only with `/api/display`. The 3 limits are exact limits of the firmware: above them, the firmware refuses the file. The speed of a GIF file depends on its content, thus the firmware measures it. marbre uses these headers to adapt the model of the device and its GIF files.
+
+If marbre has no model `minicube`, it makes the model from `Width`, `Height`, `Model-Name` and `Color-Mode`. The device page of marbre shows `Device-Status`. The section "Device profile" of `docs/protocol.md` of marbre gives the rules.
+
+`Device-Status` has these fields:
+
+- `uptime`: the time since the start of the main loop, in seconds. `GET /` shows the same value.
+- `heap` and `max_alloc`: the free internal RAM and its largest free block, in bytes. The firmware measures them before the TLS connection, as for the entries of `/api/log`.
+- `partition`: the label of the application partition that runs, `app0` or `app1`.
+- `other_version`: the version of the other application partition. The firmware reads it at the start, and after an update that did not complete. The firmware does not send this field if the bootloader cannot start the other partition. This occurs if the partition has no complete image, or an application that went back to the previous version.
+- `rejected_version`: the version of the application that went back to the previous version. The firmware does not install this version again from marbre (see [Updates from the server](#updates-from-the-server)).
+
+An update that did not complete can write the start of a new image, with its version, in the other partition. Thus the firmware sends a version only if the partition has a complete image: `esp_image_verify` checks the checksum and the SHA-256 of the full image.
+
+The firmware does not send a text field with an incorrect value. A correct partition label has 1 to 16 letters, digits or `_`. A correct version has 1 to 31 letters, digits, `.`, `-`, `+` or `_`, and starts with a letter or a digit.
 
 ### Errors
 
@@ -256,7 +273,7 @@ The firmware page of marbre keeps the firmware images. On the device page, the u
    - Before `esp_ota_end`, it compares the SHA-256 of the image with `firmware_sha256`. If a check does not pass, `esp_ota_abort` stops the update, and the boot partition does not change.
 4. The device restarts on the new version. The new version validates itself (see above), or goes back to the previous version.
 5. After an error, the client does not try the same version again during 10 min. marbre also sends an update at most one time in 10 min, and stops after 3 attempts.
-6. If a version went back to the previous version (no validation), the bootloader marks its partition as invalid. The previous version reads the version of this partition at the start, and does not install it again. `/ota` can still install it.
+6. If a version went back to the previous version (no validation), the bootloader marks its partition as invalid. The previous version reads the version of this partition at the start, and does not install it again. If the partition has no complete image, for example after an update that did not complete, the firmware does not know the version. `/ota` can still install the rejected version.
 
 `GET /` shows the result of the last update, line "Last firmware update". An ECDSA signature of the images comes in a later task.
 

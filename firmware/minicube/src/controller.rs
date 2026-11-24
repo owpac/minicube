@@ -21,7 +21,7 @@ use minicube_logic::button::Event;
 use minicube_logic::cycle::{MIN_REQUEST_GAP_SECONDS, SETUP_RETRY_SECONDS};
 use minicube_logic::firmware;
 use minicube_logic::settings::{self, Settings};
-use minicube_logic::trmnl::{self, FirmwareUpdate, ImageKind, header};
+use minicube_logic::trmnl::{self, DeviceStatus, FirmwareUpdate, ImageKind, header};
 
 use crate::animation::{self, Player};
 use crate::backlight::Backlight;
@@ -172,8 +172,13 @@ struct Controller {
     /// Result of the last firmware update, for the report.
     update_result: Option<String>,
     /// Version of the last application that went back to the previous
-    /// application: the device does not install it again.
+    /// application, if its partition still has the complete image: the
+    /// device does not install it again.
     rejected_version: Option<String>,
+    /// Version of the other application partition, for the header
+    /// `Device-Status`. `None` if the bootloader cannot start this
+    /// partition.
+    other_version: Option<String>,
     /// True after an attempt of the rollback at the validation limit.
     rollback_attempted: bool,
 }
@@ -328,7 +333,8 @@ pub fn run() -> Result<()> {
         heap_animation: None,
         failed_update: None,
         update_result: None,
-        rejected_version: system::last_invalid_partition().and_then(system::app_version),
+        rejected_version: system::last_invalid_partition().and_then(complete_app_version),
+        other_version: other_app_version(),
         rollback_attempted: false,
     };
     if controller.validation.is_valid {
@@ -370,6 +376,30 @@ fn mac_text() -> String {
     trmnl::mac_text(mac)
 }
 
+/// Version of the application of a partition, if the partition has a
+/// complete image. After an update that did not complete, the first
+/// bytes of the partition give the version of an incomplete image.
+fn complete_app_version(partition: system::Partition) -> Option<String> {
+    if system::has_complete_app(partition) {
+        system::app_version(partition)
+    } else {
+        None
+    }
+}
+
+/// Version of the other application partition. `None` if the
+/// bootloader cannot start this partition: no complete image, or an
+/// application that went back to the previous application.
+fn other_app_version() -> Option<String> {
+    let other = system::other_app_partition()?;
+    let is_rejected =
+        system::last_invalid_partition().is_some_and(|invalid| invalid.address == other.address);
+    if is_rejected {
+        return None;
+    }
+    complete_app_version(other)
+}
+
 /// Values for the headers of the requests.
 fn context<'a>(
     settings: &'a Settings,
@@ -377,6 +407,7 @@ fn context<'a>(
     refresh_seconds: u64,
     update_source: &'static str,
     extensions: &'a [(&'static str, String)],
+    device_status: Option<&'a str>,
 ) -> Context<'a> {
     Context {
         server_url: &settings.server_url,
@@ -386,6 +417,7 @@ fn context<'a>(
         reset_reason: boot::reset_text(),
         version: APP.version,
         extensions,
+        device_status,
     }
 }
 
@@ -588,6 +620,7 @@ impl Controller {
             self.client.refresh_seconds,
             self.update_source,
             &[],
+            None,
         );
         self.client
             .log(level, text, &context, clock::unix_time().unwrap_or(0));
@@ -601,12 +634,15 @@ impl Controller {
         trmnl::capabilities(has_gif, self.validation.is_valid)
     }
 
-    /// Headers of the extensions of marbre.
+    /// Headers of the extensions of marbre for `/api/setup` and
+    /// `/api/display`.
     fn extensions(&self) -> Vec<(&'static str, String)> {
         let mut headers = Vec::new();
         if let Some(capabilities) = self.capabilities() {
             headers.push((header::CAPABILITIES, capabilities));
         }
+        headers.push((header::MODEL_NAME, trmnl::MODEL_NAME.to_owned()));
+        headers.push((header::COLOR_MODE, trmnl::COLOR_MODE.to_owned()));
         headers.push((header::MAX_IMAGE_BYTES, client::MAX_IMAGE_BYTES.to_string()));
         if let Some(cache) = self.cache.as_ref().filter(|cache| cache.is_usable()) {
             headers.push((
@@ -621,6 +657,22 @@ impl Controller {
             headers.push((header::ANIMATION_STATS, stats_header(name, speed)));
         }
         headers
+    }
+
+    /// Value of the header `Device-Status`. The firmware measures the
+    /// RAM before the TLS connection, as for the entries of `/api/log`.
+    fn device_status(&self) -> String {
+        let heap = Heap::internal();
+        let partition = system::running_partition().map(system::label);
+        DeviceStatus {
+            uptime_seconds: self.uptime().as_secs(),
+            heap_bytes: heap.free,
+            max_alloc_bytes: heap.largest_block,
+            partition: partition.as_deref(),
+            other_version: self.other_version.as_deref(),
+            rejected_version: self.rejected_version.as_deref(),
+        }
+        .header_value()
     }
 
     /// Mounts the cache of the GIF files. The application must be
@@ -670,12 +722,14 @@ impl Controller {
             self.low_memory_cycles = 0;
         }
         let extensions = self.extensions();
+        let device_status = self.device_status();
         let context = context(
             &self.settings,
             &self.network,
             self.client.refresh_seconds,
             self.update_source,
             &extensions,
+            Some(device_status.as_str()),
         );
         let result = self.client.display(&context);
         self.update_source = "timer";
@@ -854,6 +908,9 @@ impl Controller {
                 let text = format!("{}: {cause:#}", update.version);
                 warn!("Firmware update {text}");
                 self.failed_update = Some((update.version.clone(), Instant::now()));
+                // The other partition can contain a part of the new
+                // image: its version changes, or it has no version.
+                self.other_version = other_app_version();
                 self.log_error(format!("firmware update {text}"));
                 self.update_result = Some(text);
             }

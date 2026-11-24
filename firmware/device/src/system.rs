@@ -154,6 +154,28 @@ pub fn app_version(partition: Partition) -> Option<String> {
         .map(|description| text(&description.version))
 }
 
+/// True if a partition has a complete application image: the checksum
+/// and the SHA-256 of the image are correct. The first bytes of an
+/// update that did not complete can give a version, but the image is
+/// not complete. The function reads the full image from the flash.
+pub fn has_complete_app(partition: Partition) -> bool {
+    let position = sys::esp_partition_pos_t {
+        offset: partition.address,
+        size: partition.size,
+    };
+    let mut metadata = sys::esp_image_metadata_t::default();
+    // SAFETY: the 2 pointers are valid during the call. The function
+    // only reads the flash.
+    esp!(unsafe {
+        sys::esp_image_verify(
+            sys::esp_image_load_mode_t_ESP_IMAGE_VERIFY_SILENT,
+            &position,
+            &mut metadata,
+        )
+    })
+    .is_ok()
+}
+
 /// The last application partition that the bootloader marked as
 /// invalid: an application that went back to the previous application.
 pub fn last_invalid_partition() -> Option<Partition> {

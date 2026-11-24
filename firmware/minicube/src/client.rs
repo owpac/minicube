@@ -118,9 +118,13 @@ pub struct Context<'a> {
     pub update_source: &'static str,
     pub reset_reason: &'static str,
     pub version: &'static str,
-    /// Headers of the extensions of marbre: capabilities, limits and
-    /// speed of the GIF files.
+    /// Headers of the extensions of marbre for `/api/setup` and
+    /// `/api/display`: capabilities, model, limits and speed of the GIF
+    /// files.
     pub extensions: &'a [(&'static str, String)],
+    /// Value of the header `Device-Status`. Only `/api/display` sends
+    /// it.
+    pub device_status: Option<&'a str>,
 }
 
 /// Heap minimums of the last steps, for the report.
@@ -339,6 +343,9 @@ impl Client {
                 .iter()
                 .map(|(name, value)| (*name, value.as_str())),
         );
+        if let Some(status) = context.device_status {
+            headers.push((trmnl::header::DEVICE_STATUS, status));
+        }
         let connection = self.connect()?;
         let (status, body) = request(connection, Method::Get, &url, &headers, None)?;
         if status == 404 && trmnl::is_server_message(&body) {
