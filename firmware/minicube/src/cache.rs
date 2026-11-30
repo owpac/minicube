@@ -1,7 +1,7 @@
 //! Cache of the GIF files in LittleFS, on the partition `spiffs`.
 //!
-//! The official firmware kept its settings and its web pages in this
-//! partition. The firmware formats the partition only when it is valid
+//! Before minicube, the partition held the data of another firmware.
+//! The firmware formats the partition only when it is valid
 //! (not "pending verify"), and only once: the marker file `/.minicube`
 //! tells that the file system belongs to minicube.
 //!
@@ -27,7 +27,7 @@ use sha2::{Digest, Sha256};
 
 use crate::client;
 
-/// Label of the LittleFS partition of the official firmware.
+/// Label of the LittleFS partition in the partition table.
 const PARTITION_LABEL: &str = "spiffs";
 const MOUNT_PATH: &str = "/littlefs";
 const MARKER_PATH: &str = "/littlefs/.minicube";

@@ -1,6 +1,6 @@
 //! Settings and credentials in the NVS, namespace `minicube`.
 //!
-//! The NVS partition also holds the data of the official firmware
+//! The NVS partition also holds other data
 //! (namespaces `misc`, `nvs.net80211`, `phy`, `dhcp_state`). Thus the
 //! store never erases the partition: if the partition does not open,
 //! the firmware keeps its settings in RAM and the report gives the

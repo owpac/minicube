@@ -1,6 +1,6 @@
 # ESP-IDF configuration of the rescue firmware (ESP32).
 
-# Flash settings of the image header of the official firmware.
+# Flash settings of the device: 8 MB, DIO, 80 MHz (docs/hardware.md).
 CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
 CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
 CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y

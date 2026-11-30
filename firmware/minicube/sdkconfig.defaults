@@ -18,8 +18,8 @@ CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 CONFIG_ESP_TASK_WDT_PANIC=y
 CONFIG_ESP_TASK_WDT_TIMEOUT_S=60
 
-# The official firmware and the bench run at 240 MHz. The default of
-# ESP-IDF is 160 MHz.
+# The CPU runs at 240 MHz, as in the bench. The default of ESP-IDF is
+# 160 MHz.
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 
 # The main loop does the TLS handshake of the HTTP client.

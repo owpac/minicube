@@ -28,8 +28,8 @@ pub const HEIGHT: u16 = 240;
 /// The image decoder sends the pixels in strips of this height.
 pub const STRIP_ROWS: u16 = 16;
 pub const STRIP_PIXELS: usize = WIDTH as usize * STRIP_ROWS as usize;
-/// The official firmware asks for 60 MHz, which the ESP32 cannot give
-/// exactly. 40 MHz is the value of the community configurations.
+/// SPI clock of the display: the value of the community
+/// configurations (docs/hardware.md).
 const SPI_FREQUENCY: Hertz = Hertz(40_000_000);
 /// Size of one SPI transfer, and of the pixel buffer of mipidsi.
 const BUFFER_SIZE: usize = 4096;

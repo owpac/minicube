@@ -12,7 +12,7 @@ use esp_idf_svc::hal::ledc::{
 };
 use esp_idf_svc::hal::units::Hertz;
 
-/// PWM settings of the official firmware.
+/// PWM settings of the backlight (docs/hardware.md).
 const FREQUENCY: Hertz = Hertz(5000);
 const RESOLUTION: Resolution = Resolution::Bits8;
 

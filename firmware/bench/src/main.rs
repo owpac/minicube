@@ -8,7 +8,7 @@
 //!
 //! The firmware obeys the safety rules of the crate `minicube-device`:
 //! no NVS, and no mark of the application as valid. A restart starts
-//! the official firmware again.
+//! the previous firmware again.
 
 // ldproxy 0.3.2 writes one status line for each link.
 #![allow(linker_messages)]

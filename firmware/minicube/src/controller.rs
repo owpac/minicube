@@ -677,7 +677,7 @@ impl Controller {
 
     /// Mounts the cache of the GIF files. The application must be
     /// valid: the format of the partition removes the data of the
-    /// official firmware.
+    /// previous firmware.
     fn mount_cache(&mut self) {
         if self.cache.is_some() {
             return;

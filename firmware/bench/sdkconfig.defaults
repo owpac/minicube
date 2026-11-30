@@ -14,6 +14,6 @@ CONFIG_SPIRAM_USE_MALLOC=y
 # Rust code does not have this workaround.
 CONFIG_ESP32_REV_MIN_3=y
 
-# The official firmware (Arduino) runs at 240 MHz. The default of
+# The CPU runs at 240 MHz, the maximum of the ESP32. The default of
 # ESP-IDF is 160 MHz.
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
