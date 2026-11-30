@@ -2,11 +2,11 @@
 
 Personal firmware for the GeekMagic Cube-Max, a small desk display with an ESP32.
 
-GeekMagic publishes only binaries of its firmware ([GeekMagicClock/Cube-Max](https://github.com/GeekMagicClock/Cube-Max)). This project decompiles the official firmware V3.3.45EN to find the hardware facts and the protocols. Then it gives a new firmware in Rust, with `esp-idf-svc`.
+The firmware is written in Rust, with `esp-idf-svc`.
 
 ## Status
 
-1. Done: study of the official firmware, without the device. The results are in [docs/](docs/):
+1. Done: the hardware facts and the protocol of the Monitor application, in [docs/](docs/):
    - [hardware.md](docs/hardware.md): pins, display, backlight, touch pad.
    - [monitor-protocol.md](docs/monitor-protocol.md): protocol of the Monitor application (AIDA64).
 2. Done: the [rescue firmware](#rescue-firmware), a small Rust firmware that reads the full flash of the device over Wi-Fi. On 2026-11-20, it read the full flash 2 times, then the rollback started the official firmware again.
@@ -22,40 +22,28 @@ GeekMagic publishes only binaries of its firmware ([GeekMagicClock/Cube-Max](htt
 
 | Folder | Contents | In git |
 |--------|----------|--------|
-| `docs/` | Results of the study | yes |
-| `tools/` | `minicube-tools`, the Python tools of the study | yes |
+| `docs/` | Hardware facts, protocols, behavior and measures of the firmware | yes |
+| `tools/` | `minicube-tools`, the Python tools of the firmware: downloads, Rust toolchain, build, contents of an image | yes |
 | `firmware/` | Rust workspace of the firmware: `minicube`, `rescue`, `bench`, their shared library `device`, and `logic` (code of minicube without ESP-IDF, with tests on the computer) | yes |
 | `downloads.toml` | Files to download, with their SHA-256 | yes |
-| `work/` | GeekMagic files, flash dumps, Ghidra projects, decompiled code, firmware build output | no |
-| `.tools/` | Ghidra, Gradle, Rust, ESP-IDF, caches, ROM files, temporary files | no (except `.tools/tmp/.gitkeep`) |
+| `work/` | Flash dumps, copies of device files, firmware build output | no |
+| `.tools/` | Rust, ESP-IDF, caches, temporary files | no (except `.tools/tmp/.gitkeep`) |
 
 Do not commit the files of `work/`:
 
-- The GeekMagic files have no license.
 - A flash dump contains the Wi-Fi password and the API keys of the device.
 - The build output of the firmware contains the Wi-Fi password of the device.
 
 ## Installation
 
-The project needs [mise](https://mise.jdx.dev/) and [uv](https://docs.astral.sh/uv/). mise installs Java 25 (for Ghidra) and Python 3.14.
+The project needs [mise](https://mise.jdx.dev/) and [uv](https://docs.astral.sh/uv/). mise installs Python 3.14.
 
 ```sh
 mise trust
 mise install
-mise exec -- uv run --project tools minicube-tools fetch
 ```
 
-`ghidra install` extracts Ghidra 12.2 into `.tools/`. Ghidra 12.2 has no native decompiler for macOS. Thus the command builds it with Gradle (approximately 5 minutes).
-
-## Use
-
-Run each command in the root folder of the repository:
-
-```sh
-# Contents of an application image
-mise exec -- uv run --project tools minicube-tools info work/vendor/FW_Cube-Max_V3.3.45EN.bin
-
-```
+The section [Rust toolchain](#rust-toolchain) installs the tools of the firmware.
 
 ## Rescue firmware
 
@@ -128,7 +116,7 @@ Without `confirm=yes`, a `POST` endpoint answers 400 and does nothing.
 curl http://<address>/
 curl -o work/device/flash.bin http://<address>/flash
 curl -X POST 'http://<address>/boot-official?confirm=yes'
-curl -X POST --data-binary @work/vendor/FW_Cube-Max_V3.3.45EN.bin 'http://<address>/ota?confirm=yes'
+curl -X POST --data-binary @work/firmware/minicube.bin 'http://<address>/ota?confirm=yes'
 ```
 
 ### Safety
@@ -192,15 +180,13 @@ Each test checks the free RAM first. If the RAM is not sufficient, the test answ
 
 Each tool of the project keeps its files in the repository:
 
-- Ghidra keeps its settings, its cache and its temporary files in `.tools/ghidra-home/`.
-- Gradle keeps its files in `.tools/gradle-home/`.
 - uv keeps its cache in `.tools/uv-cache/` (variable `UV_CACHE_DIR` of `mise.toml`).
 - rustup and cargo keep their files in `.tools/rustup/` and `.tools/cargo/`. ESP-IDF keeps its files in `.tools/espressif/`, and pip keeps its cache in `.tools/pip-cache/`.
 - A tool that writes in the home folder writes in `.tools/home/` (variable `HOME` of the Rust commands).
 - cargo writes the build output of the firmware in `work/firmware/target/`. The minicube and bench firmwares have their own ESP-IDF settings, thus their build output goes to `work/firmware/target-minicube/` and `work/firmware/target-minicube-bench/`.
 - The temporary files go to `.tools/tmp/` (variable `TMPDIR` of `mise.toml`).
 
-To remove all the local files, remove `.tools/` and `work/`, then run `mise prune` to remove Java 25 if no other project uses it.
+To remove all the local files, remove `.tools/` and `work/`, then run `mise prune` to remove Python 3.14 if no other project uses it.
 
 ## Development
 

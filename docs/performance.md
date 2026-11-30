@@ -2,7 +2,7 @@
 
 This file gives the limits of the device that the content server needs: PSRAM, free RAM, download speed over Wi-Fi, and the time to decode and show an image or an animation. The bench firmware (`firmware/bench/`) did the measures on the device on 2026-11-20.
 
-The measures help to select one of the 2 paths of the content server (see [features.md](features.md), section "New features"):
+The measures help to select one of the 2 paths of the content server:
 
 - **Path A**: a TRMNL client and a larapaper server. The device gets one still image (PNG) at a fixed interval.
 - **Path B**: a minicube protocol. The device also gets animations: GIF files and MJPEG video.
@@ -46,7 +46,7 @@ Since version 0.3.0 (2026-11-22), the minicube firmware keeps the GIF files of m
 | Internal RAM, free after the start of Wi-Fi and of the HTTP server | 149.3 KiB |
 | Largest free block | 108.0 KiB |
 
-The official firmware calls `psramInit` (Arduino-ESP32), but the device has no PSRAM. Without PSRAM, a file or a buffer must be less than 108 KiB. Also, a test keeps 48 KiB free for Wi-Fi and lwIP.
+The device has no PSRAM. Without PSRAM, a file or a buffer must be less than 108 KiB. Also, a test keeps 48 KiB free for Wi-Fi and lwIP.
 
 ### Display
 
@@ -183,7 +183,7 @@ Build settings of the bench only (`firmware/bench/sdkconfig.defaults`):
 
 - `CONFIG_SPIRAM=y`, `CONFIG_SPIRAM_IGNORE_NOTFOUND=y`, `CONFIG_SPIRAM_USE_MALLOC=y`. The PSRAM speed stays at the default (40 MHz).
 - `CONFIG_ESP32_REV_MIN_3=y`: no PSRAM cache workaround (the chip is v3.1).
-- `CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y`: the official firmware also runs at 240 MHz. The ESP-IDF default is 160 MHz.
+- `CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y`: the CPU runs at 240 MHz. The ESP-IDF default is 160 MHz.
 - The Wi-Fi and lwIP settings stay at the ESP-IDF defaults, as in the minicube firmware.
 - The bench and its decoders (gif, weezl, miniz_oxide 0.8) use `opt-level = 3`. The minicube and rescue firmwares do not change.
 - The measures used a build where adler2 and the std copy of miniz_oxide also had `opt-level = 3`. This build changed the std of the other firmwares. Thus the final `Cargo.toml` does not have these 2 overrides. adler2 does the checksum of the PNG data: the difference is probably a few milliseconds for each PNG image.

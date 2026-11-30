@@ -24,7 +24,7 @@ The minicube firmware has its own ESP-IDF settings (`firmware/minicube/sdkconfig
 
 - `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`: an image that minicube writes starts in the OTA state "new". If this image does not mark itself as valid, the bootloader goes back to the previous image.
 - `CONFIG_ESP_TASK_WDT_PANIC=y` with 60 s: a blocked main loop causes a panic, then a restart.
-- `CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y`, as the official firmware and the bench.
+- `CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y`, as the bench.
 - `CONFIG_ESP_MAIN_TASK_STACK_SIZE=20480`: the main loop does the TLS handshake.
 - `CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN=y`: the common root certificates contain ISRG Root X1.
 
@@ -259,7 +259,7 @@ Since version 0.3.0 (2026-11-22), the device has no official firmware: minicube 
 
   A correct upload answers 200 with "Boot partition: app0. The device restarts." (or app1) after approximately 40 s.
 
-To install the official firmware again, send `work/vendor/FW_Cube-Max_V3.3.45EN.bin` to `/ota`. Its settings and its web pages were in LittleFS: the format of the GIF cache removed them, thus the official firmware starts without its Wi-Fi network.
+To install the official firmware again, send its image from [GeekMagicClock/Cube-Max](https://github.com/GeekMagicClock/Cube-Max) to `/ota`. Its settings and its web pages were in LittleFS: the format of the GIF cache removed them, thus the official firmware starts without its Wi-Fi network.
 
 ### Updates from the server
 
