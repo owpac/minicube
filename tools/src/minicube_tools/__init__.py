@@ -1,3 +1,3 @@
-"""Tools to study the firmware of the GeekMagic Cube-Max."""
+"""Tools of the minicube firmware."""
 
 __all__: list[str] = []

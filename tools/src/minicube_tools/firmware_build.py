@@ -61,8 +61,8 @@ PACKAGE_SDKCONFIG_DEFAULTS = {
     "minicube-bench": Path("bench/sdkconfig.defaults"),
 }
 ELF_FOLDER_IN_TARGET = Path("xtensa-esp32-espidf/release")
-# The official application has 2 149 008 bytes, so each OTA partition
-# has this size or more. The limit keeps a margin.
+# Each OTA partition has 2 228 224 bytes (docs/hardware.md). The limit
+# keeps a margin.
 MAX_IMAGE_SIZE_BYTES = 2_000_000
 BUILD_TIMEOUT_SECONDS = 3600
 IMAGE_TIMEOUT_SECONDS = 120

@@ -1,64 +1,8 @@
 # Files that `minicube-tools fetch` downloads.
 #
 # Each file has a fixed version and a SHA-256. The command stops if a
-# downloaded file has a different SHA-256. The destination folders are
-# in .tools/ or work/: git ignores them.
-
-[groups.vendor]
-description = "GeekMagic files for the Cube-Max (no license: never commit)"
-base_url = "https://raw.githubusercontent.com/GeekMagicClock/Cube-Max/9568cbc1e83624e5cd0677817475f60140e22e17/"
-destination = "work/vendor"
-
-[[groups.vendor.files]]
-path = "CUBE-MAX_V3.3.45EN/FW_Cube-Max_V3.3.45EN.bin"
-sha256 = "e2391f48181e576ae1c7ac039f377b9ef9d0e365376a4759c490fdcb087f62ca"
-
-[[groups.vendor.files]]
-path = "CUBE-MAX_V3.3.45EN/update history.txt"
-sha256 = "558cfb6a1e087a2ecc75537d47dcb405490ffe15cc4eabe996f41aac5db8c335"
-
-[[groups.vendor.files]]
-path = "FW_Cube-Max_V3.3.43EN.bin"
-sha256 = "011f2614a05482031bc95a354e5fe7a1216a871bb0302dbec75b6c8a8edd80bf"
-
-[[groups.vendor.files]]
-path = "GeekMagic Cube-Max User manual V3.3.40EN.pdf"
-sha256 = "43a05f9505214e79e5224742a86f032ba7fdcf79bcacc8979be870ea756b9be3"
-
-[[groups.vendor.files]]
-path = "How to use Monitor APP.pdf"
-sha256 = "20b51caf219b4ac78f26dc2cfb2d4f871859ab0b63ae4f22a4869b29d0078749"
-
-[[groups.vendor.files]]
-path = "monitor_config_file_v1.2.rslcd"
-sha256 = "0114be17eaebf5d93a16ac1e29087f6ef12f7d521463f1ba1118cf1940144c59"
-
-[groups.ghidra]
-description = "Ghidra 12.2, the decompiler (needs Java 25)"
-base_url = "https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.2_build/"
-destination = ".tools/downloads"
-
-[[groups.ghidra.files]]
-path = "ghidra_12.2_PUBLIC_20261016.zip"
-sha256 = "2c2cd776db3c1f6a097ba418922378ac3649cadd5e844a6f5f088ae628a7be67"
-
-[groups.rom]
-description = "ELF files of the ESP32 ROM, with the names of the ROM functions"
-base_url = "https://github.com/espressif/esp-rom-elfs/releases/download/20260528/"
-destination = ".tools/downloads"
-
-[[groups.rom.files]]
-path = "esp-rom-elfs-20260528.tar.gz"
-sha256 = "caa463d3cbef2430a5a35847c1d9f2f152403b17a802050927ff60c8da54fe46"
-
-[groups.soc]
-description = "Addresses of the ESP32 peripherals (ESP-IDF v4.4.7)"
-base_url = "https://raw.githubusercontent.com/espressif/esp-idf/v4.4.7/components/soc/esp32/ld/"
-destination = ".tools/downloads"
-
-[[groups.soc.files]]
-path = "esp32.peripherals.ld"
-sha256 = "c75057d9819dd6cd43fadecd3df7166012e24b817a969df10d1d7d609161e0ff"
+# downloaded file has a different SHA-256. The destination folder is in
+# .tools/: git ignores it.
 
 # The 3 groups that follow give the Rust tools of the firmware. The
 # binaries are for macOS on Apple silicon (aarch64-apple-darwin).

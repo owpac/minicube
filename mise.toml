@@ -1,14 +1,12 @@
 # Tools and environment of minicube.
 #
-# mise installs Java and Python. The other downloads and caches of this
+# mise installs Python. The other downloads and caches of this
 # project stay in the repository: .tools/ for the tools, work/ for the
 # data. To remove all of them, remove these 2 folders, then run
 # `mise prune`.
 
 [tools]
-# Ghidra 12.2 needs Java 25 or a later version.
-java = "temurin-25"
-# JPype1 (used by PyGhidra) has no wheel for Python 3.15.
+# The version of requires-python in tools/pyproject.toml.
 python = "3.14"
 
 [env]

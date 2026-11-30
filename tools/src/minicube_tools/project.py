@@ -52,21 +52,6 @@ class ProjectPaths:
         return self.root / "work"
 
     @property
-    def vendor(self) -> Path:
-        """Return the folder of the GeekMagic files."""
-        return self.work / "vendor"
-
-    @property
-    def ghidra_projects(self) -> Path:
-        """Return the folder of the Ghidra projects."""
-        return self.work / "ghidra"
-
-    @property
-    def analysis(self) -> Path:
-        """Return the folder of the decompiler output."""
-        return self.work / "analysis"
-
-    @property
     def firmware(self) -> Path:
         """Return the folder of the Rust workspace of the firmware."""
         return self.root / "firmware"

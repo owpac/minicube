@@ -5,15 +5,12 @@ build-backend = "hatchling.build"
 [project]
 name = "minicube-tools"
 version = "0.1.0"
-description = "Tools to study the firmware of the GeekMagic Cube-Max"
+description = "Tools of the minicube firmware"
 requires-python = ">=3.14,<3.15"
 license = "MIT"
 authors = [{ name = "owpac" }]
 dependencies = [
     "esptool==5.6.0",
-    # Same version as the PyGhidra package of Ghidra 12.2.
-    "pyghidra==3.2.0",
-    "pyelftools==0.33",
 ]
 
 [project.scripts]
@@ -87,9 +84,6 @@ ignore = [
 ]
 # The CLI prints its output.
 "src/minicube_tools/__main__.py" = ["T201"]
-# Ghidra objects come from Java through JPype, without Python types.
-# The Java API takes positional booleans.
-"src/minicube_tools/ghidra_*.py" = ["ANN401", "FBT003"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
@@ -108,10 +102,9 @@ strict = true
 warn_unreachable = true
 mypy_path = "src"
 
-# These packages have no type hints. The Java packages (ghidra, java)
-# exist only after the start of the JVM.
+# esptool has no type hints.
 [[tool.mypy.overrides]]
-module = ["esptool.*", "elftools.*", "jpype.*", "ghidra.*", "java.*"]
+module = ["esptool.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

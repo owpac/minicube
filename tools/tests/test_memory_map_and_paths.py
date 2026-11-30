@@ -2,24 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from minicube_tools.linker_symbols import LinkerSymbol, parse_linker_symbols
 from minicube_tools.memory_map import UnknownRegionError, find_region
 from minicube_tools.project import ProjectRootError, find_project_paths
-
-
-def test_parse_linker_symbols_reads_provide_lines() -> None:
-    linker_script = """
-/* Comment */
-PROVIDE ( UART0 = 0x3ff40000 );
-PROVIDE(SPI1=0x3FF42000);
-"""
-
-    symbols = parse_linker_symbols(linker_script)
-
-    assert symbols == [
-        LinkerSymbol(name="UART0", address=0x3FF4_0000),
-        LinkerSymbol(name="SPI1", address=0x3FF4_2000),
-    ]
 
 
 @pytest.mark.parametrize(
@@ -62,7 +46,7 @@ def test_find_project_paths_finds_the_manifest_in_a_parent(
     paths = find_project_paths(start_folder, {})
 
     assert paths.root == tmp_path
-    assert paths.vendor == tmp_path / "work" / "vendor"
+    assert paths.work == tmp_path / "work"
 
 
 def test_find_project_paths_refuses_a_folder_without_manifest() -> None:
