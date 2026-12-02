@@ -1,0 +1,57 @@
+# The quick checks of minicube, with no ESP-IDF: the format, the lint,
+# the types and the tests of the Python tools, the format of the Rust
+# code, and the tests of minicube-logic on the runner.
+name: ci
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - firmware/**
+      - tools/**
+      - downloads.toml
+      - mise.toml
+      - .github/actions/**
+      - .github/workflows/ci.yml
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    runs-on: ${{ vars.RUNNER_X64 || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+        with:
+          version: 2026.10.17
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - working-directory: tools
+        run: |
+          mise exec -- uv run ruff format --check src tests
+          mise exec -- uv run ruff check src tests
+          mise exec -- uv run mypy src tests
+          mise exec -- uv run pytest
+
+  rust:
+    runs-on: ${{ vars.RUNNER_X64 || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+      - run: |
+          mise exec -- uv run --project tools minicube-tools rust run -- cargo fmt --check
+          mise exec -- uv run --project tools minicube-tools rust run -- cargo test -p minicube-logic --target x86_64-unknown-linux-gnu

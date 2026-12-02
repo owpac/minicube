@@ -1,0 +1,51 @@
+# The build of the release files of minicube, for release-files.yml of
+# owpac/actions: minicube.bin (the OTA image), minicube.bin.sha256 and
+# minicube.elf (for the backtraces of a panic).
+#
+# The image is general: it has no Wi-Fi network and no server. ESP-IDF
+# and its tools (approximately 4 GB) stay in .tools/espressif/, in a
+# cache. A run of a pull request reads only the caches of its pull
+# request and of main.
+name: release-build
+description: Build the release files of the minicube firmware.
+inputs:
+  build:
+    description: The name of the build.
+    default: default
+  version:
+    description: The version of the release, from VERSION. 0.0.0 before the first release.
+    required: true
+  output-directory:
+    description: The folder of the release files.
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/setup-rust
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          .tools/espressif
+          !.tools/espressif/dist
+        key: esp-idf-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('firmware/.cargo/config.toml', 'firmware/components_esp32.lock', 'firmware/Cargo.lock') }}
+        restore-keys: esp-idf-${{ runner.os }}-${{ runner.arch }}-
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: work/firmware/target-minicube
+        key: target-minicube-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('firmware/Cargo.lock', 'firmware/**/*.rs', 'firmware/**/sdkconfig.defaults') }}
+        restore-keys: target-minicube-${{ runner.os }}-${{ runner.arch }}-
+    - shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        OUTPUT: ${{ inputs.output-directory }}
+      run: |
+        mise exec -- uv run --project tools minicube-tools firmware build minicube
+        image_version=$(mise exec -- uv run --project tools minicube-tools info work/firmware/minicube.bin | sed -n 's/^Version: *//p')
+        echo "Version of the image: $image_version"
+        if [ "$VERSION" != "0.0.0" ] && [ "$image_version" != "$VERSION" ]; then
+          echo "::error::The image has the version $image_version, and VERSION gives $VERSION."
+          exit 1
+        fi
+        cp work/firmware/minicube.bin "$OUTPUT/minicube.bin"
+        cp work/firmware/target-minicube/xtensa-esp32-espidf/release/minicube "$OUTPUT/minicube.elf"
+        (cd "$OUTPUT" && sha256sum minicube.bin > minicube.bin.sha256 && cat minicube.bin.sha256)
