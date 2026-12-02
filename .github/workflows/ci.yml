@@ -7,10 +7,12 @@
 #   ESP-IDF and of the build: the release pull request reads them.
 name: ci
 
+# Each pull request runs the 3 jobs: the ruleset of main requires them.
+# On main, a push that changes no file of the build gives no run.
 on:
   push:
     branches: [main]
-    paths: &paths
+    paths:
       - firmware/**
       - tools/**
       - downloads.toml
@@ -19,7 +21,6 @@ on:
       - VERSION
       - .github/workflows/ci.yml
   pull_request:
-    paths: *paths
 
 permissions:
   contents: read
