@@ -6,7 +6,7 @@ members = ["bench", "device", "logic", "minicube", "rescue"]
 # Keep CONFIG_APP_PROJECT_VER of sdkconfig.defaults equal to this value.
 version = "0.1.0"
 edition = "2024"
-license = "MIT"
+license = "GPL-3.0-or-later"
 publish = false
 
 [workspace.dependencies]

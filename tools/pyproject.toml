@@ -7,7 +7,7 @@ name = "minicube-tools"
 version = "0.1.0"
 description = "Tools of the minicube firmware"
 requires-python = ">=3.14,<3.15"
-license = "MIT"
+license = "GPL-3.0-or-later"
 authors = [{ name = "owpac" }]
 dependencies = [
     "esptool==5.6.0",
