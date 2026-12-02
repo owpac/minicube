@@ -4,15 +4,26 @@ Personal firmware for the GeekMagic Cube-Max, a small desk display with an ESP32
 
 The firmware is written in Rust, with `esp-idf-svc`.
 
+## Supported hardware
+
+minicube runs only on the GeekMagic Cube-Max. The tests used one device with these parts:
+
+- An ESP32-D0WD (classic ESP32, 2 cores), with no PSRAM.
+- A flash of 8 MB, with the partition table of the device: 2 application partitions of 2.125 MB (`app0` and `app1`), and LittleFS (`spiffs`). The bootloader has the rollback option.
+- A display ST7789 of 240 x 240 pixels on SPI, a backlight on GPIO 25 (inverted PWM), and a touch pad on GPIO 32.
+
+Other GeekMagic models, for example the SmallTV Pro, have other pins or another flash: minicube does not support them. [hardware.md](docs/hardware.md) gives the details. [minicube-firmware.md](docs/minicube-firmware.md) gives the first installation from the official firmware.
+
 ## Status
 
 1. Done: the hardware facts and the protocol of the Monitor application, in [docs/](docs/):
    - [hardware.md](docs/hardware.md): pins, display, backlight, touch pad.
    - [monitor-protocol.md](docs/monitor-protocol.md): protocol of the Monitor application (AIDA64).
+   - [trmnl-protocol.md](docs/trmnl-protocol.md): the TRMNL protocol and its extensions, as minicube uses them.
 2. Done: the [rescue firmware](#rescue-firmware), a small Rust firmware that reads the full flash of the device over Wi-Fi. On 2026-11-20, it read the full flash 2 times, then the rollback started the official firmware again.
 3. Done: a first minicube firmware that shows text on the display. On 2026-11-20, the test on the device confirmed the display, the backlight and the touch pad.
 4. Done: the [bench firmware](#bench-firmware) measured the limits of the device ([performance.md](docs/performance.md)): no PSRAM, 149 KiB of free RAM, a download speed of approximately 400 KiB/s, and the decode times of JPEG, PNG, GIF and MJPEG.
-5. Done: the owner selected path A: still PNG images from a larapaper server, as a TRMNL device ([larapaper.md](docs/larapaper.md)).
+5. Done: the owner selected path A: still PNG images from a larapaper server, as a TRMNL device ([trmnl-protocol.md](docs/trmnl-protocol.md)).
 6. Done: the [minicube firmware](#minicube-firmware) 0.2.1, a TRMNL client of larapaper with a clock screen ([minicube-firmware.md](docs/minicube-firmware.md)). On 2026-11-20, it became the permanent firmware of the device.
 7. Done: the server marbre replaces larapaper (separate repository `owpac/marbre`).
 8. Done: the minicube firmware 0.4.4 plays the GIF files of marbre from a cache in LittleFS, and installs the firmware updates of marbre. Its image has no Wi-Fi network and no server. Since 2026-11-22, the device has no official firmware: the 2 application partitions hold minicube.
@@ -197,3 +208,7 @@ mise exec -- uv run ruff check src tests
 mise exec -- uv run mypy src tests
 mise exec -- uv run pytest
 ```
+
+## License
+
+minicube is free software under the GNU General Public License, version 3 or later (`GPL-3.0-or-later`). [LICENSE](LICENSE) gives the text of the license.
