@@ -10,6 +10,7 @@ import pytest
 from minicube_tools.download import sha256_of_file
 from minicube_tools.release_test import (
     CANDIDATE_FILES,
+    MANIFEST_NAME,
     Candidate,
     ReleaseTestError,
     check_candidate,
@@ -105,6 +106,31 @@ def _candidate_zip(names: Sequence[str]) -> bytes:
     return buffer.getvalue()
 
 
+ARTIFACT_MEMBERS = (
+    "files/minicube.bin",
+    "files/minicube.bin.sha256",
+    "files/minicube.elf",
+    "manifest.sha256",
+)
+
+
+def _write_candidate(folder: Path, image_bytes: bytes) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "minicube.bin").write_bytes(image_bytes)
+    image_sha256 = sha256_of_file(folder / "minicube.bin")
+    (folder / "minicube.bin.sha256").write_text(
+        f"{image_sha256}  minicube.bin\n", encoding="utf-8"
+    )
+    (folder / "minicube.elf").write_bytes(b"elf")
+    lines = [
+        f"{sha256_of_file(folder / name)}  {name}" for name in CANDIDATE_FILES
+    ]
+    (folder / MANIFEST_NAME).write_text(
+        "\n".join(lines) + "\n", encoding="utf-8"
+    )
+    return folder
+
+
 def test_read_release_version_reads_version_of_the_release_branch() -> None:
     content = base64.b64encode(b"2026.12.1\n").decode("ascii")
     run = FakeGh(
@@ -171,7 +197,7 @@ def test_save_candidate_extracts_the_files(tmp_path: Path) -> None:
     run = FakeGh(
         {
             "repos/owner/repo/actions/artifacts/5/zip": _candidate_zip(
-                CANDIDATE_FILES
+                ARTIFACT_MEMBERS
             )
         }
     )
@@ -179,7 +205,7 @@ def test_save_candidate_extracts_the_files(tmp_path: Path) -> None:
     folder = save_candidate("owner/repo", candidate, tmp_path, run)
 
     assert sorted(path.name for path in folder.iterdir()) == sorted(
-        CANDIDATE_FILES
+        [*CANDIDATE_FILES, MANIFEST_NAME]
     )
 
 
@@ -193,7 +219,7 @@ def test_save_candidate_refuses_other_files(tmp_path: Path) -> None:
     run = FakeGh(
         {
             "repos/owner/repo/actions/artifacts/5/zip": _candidate_zip(
-                [*CANDIDATE_FILES, "../outside.txt"]
+                [*ARTIFACT_MEMBERS, "../outside.txt"]
             )
         }
     )
@@ -205,26 +231,18 @@ def test_save_candidate_refuses_other_files(tmp_path: Path) -> None:
 def test_check_candidate_accepts_a_correct_image(
     tmp_path: Path, firmware_image_path: Path
 ) -> None:
-    folder = tmp_path / "candidate"
-    folder.mkdir()
-    image_path = folder / "minicube.bin"
-    image_path.write_bytes(firmware_image_path.read_bytes())
-    (folder / "minicube.bin.sha256").write_text(
-        f"{sha256_of_file(image_path)}  minicube.bin\n", encoding="utf-8"
+    folder = _write_candidate(
+        tmp_path / "candidate", firmware_image_path.read_bytes()
     )
 
-    assert check_candidate(folder, "V9.9.9") == image_path
+    assert check_candidate(folder, "V9.9.9") == folder / "minicube.bin"
 
 
 def test_check_candidate_refuses_another_version(
     tmp_path: Path, firmware_image_path: Path
 ) -> None:
-    folder = tmp_path / "candidate"
-    folder.mkdir()
-    image_path = folder / "minicube.bin"
-    image_path.write_bytes(firmware_image_path.read_bytes())
-    (folder / "minicube.bin.sha256").write_text(
-        f"{sha256_of_file(image_path)}  minicube.bin\n", encoding="utf-8"
+    folder = _write_candidate(
+        tmp_path / "candidate", firmware_image_path.read_bytes()
     )
 
     with pytest.raises(ReleaseTestError, match=r"'V9\.9\.9'"):
@@ -234,14 +252,12 @@ def test_check_candidate_refuses_another_version(
 def test_check_candidate_refuses_another_sha256(
     tmp_path: Path, firmware_image_path: Path
 ) -> None:
-    folder = tmp_path / "candidate"
-    folder.mkdir()
-    (folder / "minicube.bin").write_bytes(firmware_image_path.read_bytes())
-    (folder / "minicube.bin.sha256").write_text(
-        f"{'0' * 64}  minicube.bin\n", encoding="utf-8"
+    folder = _write_candidate(
+        tmp_path / "candidate", firmware_image_path.read_bytes()
     )
+    (folder / "minicube.elf").write_bytes(b"changed")
 
-    with pytest.raises(ReleaseTestError, match="SHA-256"):
+    with pytest.raises(ReleaseTestError, match=r"manifest\.sha256"):
         check_candidate(folder, "V9.9.9")
 
 
