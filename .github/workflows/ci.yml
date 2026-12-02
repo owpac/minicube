@@ -1,6 +1,10 @@
-# The quick checks of minicube, with no ESP-IDF: the format, the lint,
-# the types and the tests of the Python tools, the format of the Rust
-# code, and the tests of minicube-logic on the runner.
+# The checks of minicube:
+# - python: the format, the lint, the types and the tests of the tools.
+# - rust: the format of the Rust code, and the tests of minicube-logic on
+#   the runner, with no ESP-IDF.
+# - firmware: the build of minicube.bin with the build action of the
+#   releases, with no upload. On main, this job also writes the caches of
+#   ESP-IDF and of the build: the release pull request reads them.
 name: ci
 
 on:
@@ -12,6 +16,7 @@ on:
       - downloads.toml
       - mise.toml
       - .github/actions/**
+      - VERSION
       - .github/workflows/ci.yml
   pull_request:
     paths: *paths
@@ -55,3 +60,18 @@ jobs:
       - run: |
           mise exec -- uv run --project tools minicube-tools rust run -- cargo fmt --check
           mise exec -- uv run --project tools minicube-tools rust run -- cargo test -p minicube-logic --target x86_64-unknown-linux-gnu
+
+  firmware:
+    runs-on: ${{ vars.RUNNER_X64 || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: version
+        run: echo "version=$(cat VERSION)" >> "$GITHUB_OUTPUT"
+      - run: mkdir -p "$RUNNER_TEMP/release-files"
+      - uses: ./.github/actions/release-build
+        with:
+          version: ${{ steps.version.outputs.version }}
+          output-directory: ${{ runner.temp }}/release-files
