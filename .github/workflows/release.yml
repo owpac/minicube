@@ -1,0 +1,50 @@
+# The release of the firmware, with the workflow release-files.yml of
+# owpac/actions:
+# - In the release pull request, the build action
+#   .github/actions/release-build makes the candidate: minicube.bin,
+#   minicube.bin.sha256 and minicube.elf. A commit that changes only the
+#   files of ignore-paths keeps the candidate.
+# - After the merge, the workflow tags the commit and publishes these same
+#   files in a GitHub release, with no new build. marbre downloads
+#   minicube.bin from the release.
+# The other pull requests do not build here: ci.yml builds the firmware.
+name: release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    uses: owpac/actions/.github/workflows/release-files.yml@da8021d2ef1bbc9e3244cf967b253626f6b15edf # 2026.11.7
+    permissions:
+      contents: write
+      actions: write
+      pull-requests: write
+    with:
+      files: |
+        minicube.bin
+        minicube.bin.sha256
+        minicube.elf
+      paths: |
+        firmware/**
+        tools/**
+        downloads.toml
+        mise.toml
+        .github/actions/**
+      # Files that do not change the firmware image. CHANGELOG.md
+      # changes after each push to main.
+      ignore-paths: |
+        *.md
+        docs/
+        LICENSE
+        tools/tests/
+        .github/dependabot.yml
+        .github/workflows/ci.yml
+      manual-test: true
+      check-pull-requests: false
+      runner-x64: ${{ vars.RUNNER_X64 || 'ubuntu-24.04' }}
