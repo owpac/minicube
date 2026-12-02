@@ -22,6 +22,16 @@ from minicube_tools.firmware_build import (
 from minicube_tools.image import FirmwareImage, load_firmware_image
 from minicube_tools.manifest import load_manifest
 from minicube_tools.project import ProjectPaths, find_project_paths
+from minicube_tools.release_test import (
+    DEFAULT_REPOSITORY,
+    DeviceClient,
+    check_candidate,
+    find_candidate,
+    install_and_validate,
+    read_release_version,
+    run_gh,
+    save_candidate,
+)
 from minicube_tools.rust_setup import (
     install_rust,
     run_rust_command,
@@ -103,6 +113,53 @@ def _run_firmware_build(paths: ProjectPaths, package: str) -> int:
     return 0
 
 
+MARBRE_CONDITION = (
+    "Before the test, make sure that marbre does not install another "
+    "version on the device: give the device a moving track (stable by "
+    "default), or no target version."
+)
+
+
+def _confirm(question: str) -> bool:
+    answer = input(f"{question} [y/N] ")
+    return answer.strip().lower() in {"y", "yes"}
+
+
+def _run_release_test(
+    paths: ProjectPaths,
+    address: str,
+    repository: str,
+    artifact_name: str | None,
+    *,
+    is_confirmed: bool,
+) -> int:
+    version = read_release_version(repository, run_gh)
+    candidate = find_candidate(
+        repository, version, run_gh, artifact_name=artifact_name
+    )
+    print(f"Candidate: {candidate.name} (run {candidate.run_id})")
+    candidate_folder = save_candidate(
+        repository, candidate, paths.work / "release-test", run_gh
+    )
+    image_path = check_candidate(candidate_folder, version)
+    print(f"Image:     {image_path.relative_to(paths.root)}")
+    print(MARBRE_CONDITION)
+    if not is_confirmed and not _confirm(
+        f"Install minicube {version} on {address}?"
+    ):
+        print("Nothing installed.")
+        return 1
+    report = install_and_validate(
+        DeviceClient(address=address), image_path, version
+    )
+    print(report)
+    print(
+        f"minicube {version} is valid on {address}. If the device works, "
+        "mark the release pull request as ready: `gh pr ready release`."
+    )
+    return 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="minicube-tools",
@@ -137,6 +194,33 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Program and arguments, after `--`.",
     )
 
+    release = commands.add_parser("release", help="Test the releases.")
+    release_commands = release.add_subparsers(
+        dest="release_command", required=True
+    )
+    release_test = release_commands.add_parser(
+        "test",
+        help="Install the candidate of the release pull request on the "
+        "device, and wait for its validation.",
+    )
+    release_test.add_argument(
+        "address", help="Host name or IP address of the device."
+    )
+    release_test.add_argument(
+        "--repository",
+        default=DEFAULT_REPOSITORY,
+        help=f"GitHub repository (default: {DEFAULT_REPOSITORY}).",
+    )
+    release_test.add_argument(
+        "--artifact",
+        help="Name of one candidate (default: the newest candidate).",
+    )
+    release_test.add_argument(
+        "--yes",
+        action="store_true",
+        help="Install with no question.",
+    )
+
     firmware = commands.add_parser("firmware", help="Use the firmware.")
     firmware_commands = firmware.add_subparsers(
         dest="firmware_command", required=True
@@ -159,6 +243,16 @@ RUST_COMMANDS: dict[str, CommandRunner] = {
     ),
 }
 
+RELEASE_COMMANDS: dict[str, CommandRunner] = {
+    "test": lambda paths, arguments: _run_release_test(
+        paths,
+        arguments.address,
+        arguments.repository,
+        arguments.artifact,
+        is_confirmed=arguments.yes,
+    ),
+}
+
 FIRMWARE_COMMANDS: dict[str, CommandRunner] = {
     "build": lambda paths, arguments: _run_firmware_build(
         paths, arguments.package
@@ -171,6 +265,9 @@ COMMANDS: dict[str, CommandRunner] = {
     "rust": lambda paths, arguments: RUST_COMMANDS[arguments.rust_command](
         paths, arguments
     ),
+    "release": lambda paths, arguments: RELEASE_COMMANDS[
+        arguments.release_command
+    ](paths, arguments),
     "firmware": lambda paths, arguments: FIRMWARE_COMMANDS[
         arguments.firmware_command
     ](paths, arguments),
