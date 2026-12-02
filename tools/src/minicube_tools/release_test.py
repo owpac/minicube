@@ -28,6 +28,7 @@ from minicube_tools.image import load_firmware_image
 __all__ = [
     "CANDIDATE_FILES",
     "DEFAULT_REPOSITORY",
+    "MANIFEST_NAME",
     "Candidate",
     "Clock",
     "Device",
@@ -52,6 +53,10 @@ IMAGE_NAME = "minicube.bin"
 CHECKSUM_NAME = "minicube.bin.sha256"
 ELF_NAME = "minicube.elf"
 CANDIDATE_FILES = (IMAGE_NAME, CHECKSUM_NAME, ELF_NAME)
+# The artifact of release-files.yml of owpac/actions keeps the files in
+# the folder files/, with the SHA-256 of each file in manifest.sha256.
+ARTIFACT_FILES_FOLDER = "files/"
+MANIFEST_NAME = "manifest.sha256"
 APPLICATION_NAME = "minicube"
 VALID_STATE = "valid"
 OTA_STATE_PREFIX = "OTA state of the running partition: "
@@ -253,16 +258,35 @@ def save_candidate(
     candidate_folder.mkdir(parents=True, exist_ok=True)
     archive_path = candidate_folder / "candidate.zip"
     archive_path.write_bytes(archive_bytes)
+    expected_members = sorted(
+        [f"{ARTIFACT_FILES_FOLDER}{name}" for name in CANDIDATE_FILES]
+        + [MANIFEST_NAME]
+    )
     with zipfile.ZipFile(archive_path) as archive:
         member_names = sorted(archive.namelist())
-        if member_names != sorted(CANDIDATE_FILES):
+        if member_names != expected_members:
             raise ReleaseTestError(
                 f"The candidate {candidate.name!r} has the files "
-                f"{member_names!r}, not {sorted(CANDIDATE_FILES)!r}."
+                f"{member_names!r}, not {expected_members!r}."
             )
-        archive.extractall(candidate_folder)
+        for name in CANDIDATE_FILES:
+            contents = archive.read(f"{ARTIFACT_FILES_FOLDER}{name}")
+            (candidate_folder / name).write_bytes(contents)
+        (candidate_folder / MANIFEST_NAME).write_bytes(
+            archive.read(MANIFEST_NAME)
+        )
     archive_path.unlink()
     return candidate_folder
+
+
+def _read_manifest(manifest_path: Path) -> dict[str, str]:
+    manifest: dict[str, str] = {}
+    for line in manifest_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        sha256, name = line.split(maxsplit=1)
+        manifest[name.strip().lstrip("*")] = sha256.lower()
+    return manifest
 
 
 def check_candidate(candidate_folder: Path, version: str) -> Path:
@@ -276,9 +300,17 @@ def check_candidate(candidate_folder: Path, version: str) -> Path:
         The path of `minicube.bin`.
 
     Raises:
-        ReleaseTestError: If the SHA-256 or the version of the image is
-            not correct.
+        ReleaseTestError: If the SHA-256 of a file or the version of
+            the image is not correct.
     """
+    manifest = _read_manifest(candidate_folder / MANIFEST_NAME)
+    for name in CANDIDATE_FILES:
+        file_sha256 = sha256_of_file(candidate_folder / name)
+        if manifest.get(name) != file_sha256:
+            raise ReleaseTestError(
+                f"{name!r} has the SHA-256 {file_sha256!r}, and "
+                f"{MANIFEST_NAME} gives {manifest.get(name)!r}."
+            )
     image_path = candidate_folder / IMAGE_NAME
     checksum_text = (candidate_folder / CHECKSUM_NAME).read_text(
         encoding="utf-8"
