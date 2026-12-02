@@ -1,0 +1,45 @@
+# Dependabot opens a pull request each month for each ecosystem: the
+# crates of the firmware, the Python packages of the tools, and the
+# GitHub actions (pinned by SHA), also in the composite actions. The
+# cooldown keeps a new version out for 14 days: a version with a problem
+# has the time to be withdrawn.
+#
+# Dependabot does not read these files. Change them by hand:
+# - firmware/components_esp32.lock: the ESP-IDF components (LittleFS).
+# - firmware/rust-toolchain.toml and ESP_TOOLCHAIN_VERSION of
+#   tools/src/minicube_tools/rust_setup.py: the esp toolchain.
+# - ESP_IDF_VERSION of firmware/.cargo/config.toml: ESP-IDF.
+# - downloads.toml: the versions and the SHA-256 of rustup, espup and
+#   ldproxy.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /firmware
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 14
+    groups:
+      cargo:
+        patterns: ["*"]
+  - package-ecosystem: uv
+    directory: /tools
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 14
+    groups:
+      uv:
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /.github/actions/release-build
+      - /.github/actions/setup-rust
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 14
+    groups:
+      actions:
+        patterns: ["*"]
