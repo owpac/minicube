@@ -33,15 +33,15 @@ class FakeGh:
     def __call__(self, arguments: Sequence[str]) -> bytes:
         """Return the output of the path of the call."""
         self.calls.append(list(arguments))
-        return self.outputs[arguments[1]]
+        return self.outputs[arguments[-1]]
 
 
 class FakeDevice:
     """Gives the reports of a list; None stands for no answer."""
 
-    def __init__(self, reports: list[str | None]) -> None:
+    def __init__(self, reports: Sequence[str | None]) -> None:
         """Keep the reports, in order."""
-        self.reports = reports
+        self.reports = list(reports)
         self.installed: list[bytes] = []
 
     def report(self) -> str:
@@ -89,9 +89,10 @@ def _artifact(
     }
 
 
-def _report(version: str, state: str) -> str:
+def _report(version: str, state: str, partition: str = "app1") -> str:
     return (
         f"minicube {version}\nESP-IDF: v5.5.5\n"
+        f"Running partition: {partition}\n"
         f"OTA state of the running partition: {state}\n"
     )
 
@@ -136,7 +137,7 @@ def test_find_candidate_selects_the_newest_candidate_of_the_version() -> None:
     run = FakeGh(
         {
             "repos/owner/repo/actions/artifacts?per_page=100": json.dumps(
-                {"artifacts": artifacts}
+                [{"artifacts": artifacts[:3]}, {"artifacts": artifacts[3:]}]
             ).encode()
         }
     )
@@ -151,7 +152,7 @@ def test_find_candidate_refuses_a_version_with_no_candidate() -> None:
     run = FakeGh(
         {
             "repos/owner/repo/actions/artifacts?per_page=100": json.dumps(
-                {"artifacts": []}
+                [{"artifacts": []}]
             ).encode()
         }
     )
@@ -258,8 +259,9 @@ def test_install_and_validate_waits_for_the_valid_state(
     image_path.write_bytes(b"image")
     device = FakeDevice(
         [
+            _report("2026.12.1", "valid", "app0"),
             None,
-            _report("0.4.4", "valid"),
+            _report("2026.12.1", "valid", "app0"),
             _report("2026.12.1", "pending verify"),
             _report("2026.12.1", "valid"),
             _report("2026.12.1", "valid"),
@@ -288,8 +290,9 @@ def test_install_and_validate_refuses_a_version_that_goes_back(
     image_path.write_bytes(b"image")
     device = FakeDevice(
         [
+            _report("0.4.4", "valid", "app0"),
             _report("2026.12.1", "valid"),
-            _report("0.4.4", "pending verify"),
+            _report("0.4.4", "pending verify", "app0"),
         ]
     )
     clock = FakeClock()
@@ -307,7 +310,10 @@ def test_install_and_validate_refuses_a_version_that_goes_back(
 def test_install_and_validate_stops_after_the_limit(tmp_path: Path) -> None:
     image_path = tmp_path / "minicube.bin"
     image_path.write_bytes(b"image")
-    device = FakeDevice([_report("2026.12.1", "pending verify")] * 100)
+    device = FakeDevice(
+        [_report("0.4.4", "valid", "app0")]
+        + [_report("2026.12.1", "pending verify")] * 100
+    )
     clock = FakeClock()
 
     with pytest.raises(ReleaseTestError, match="did not validate"):
@@ -316,5 +322,64 @@ def test_install_and_validate_stops_after_the_limit(tmp_path: Path) -> None:
             image_path,
             "2026.12.1",
             clock=clock,
+            show=lambda line: None,
+        )
+
+
+def test_install_and_validate_ignores_the_old_firmware_before_restart(
+    tmp_path: Path,
+) -> None:
+    image_path = tmp_path / "minicube.bin"
+    image_path.write_bytes(b"image")
+    device = FakeDevice(
+        [_report("2026.12.1", "valid", "app0")]
+        + [_report("2026.12.1", "valid", "app0")] * 100
+    )
+    clock = FakeClock()
+
+    with pytest.raises(ReleaseTestError, match="did not validate"):
+        install_and_validate(
+            device,
+            image_path,
+            "2026.12.1",
+            clock=clock,
+            show=lambda line: None,
+        )
+
+
+def test_install_and_validate_refuses_a_device_with_no_answer(
+    tmp_path: Path,
+) -> None:
+    image_path = tmp_path / "minicube.bin"
+    image_path.write_bytes(b"image")
+    device = FakeDevice([None])
+
+    with pytest.raises(ReleaseTestError, match="does not answer"):
+        install_and_validate(
+            device,
+            image_path,
+            "2026.12.1",
+            clock=FakeClock(),
+            show=lambda line: None,
+        )
+    assert device.installed == []
+
+
+def test_install_and_validate_needs_answers_after_the_validation(
+    tmp_path: Path,
+) -> None:
+    image_path = tmp_path / "minicube.bin"
+    image_path.write_bytes(b"image")
+    device = FakeDevice(
+        [_report("0.4.4", "valid", "app0"), _report("2026.12.1", "valid")]
+        + [None] * 100
+    )
+
+    with pytest.raises(ReleaseTestError, match="did not answer 2 times"):
+        install_and_validate(
+            device,
+            image_path,
+            "2026.12.1",
+            clock=FakeClock(),
             show=lambda line: None,
         )

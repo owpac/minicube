@@ -121,7 +121,11 @@ MARBRE_CONDITION = (
 
 
 def _confirm(question: str) -> bool:
-    answer = input(f"{question} [y/N] ")
+    try:
+        answer = input(f"{question} [y/N] ")
+    except EOFError, KeyboardInterrupt:
+        # No terminal, or the user stopped the question.
+        return False
     return answer.strip().lower() in {"y", "yes"}
 
 

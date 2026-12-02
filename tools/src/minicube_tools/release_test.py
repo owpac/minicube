@@ -9,6 +9,7 @@ version. It does not merge and does not change the pull request.
 """
 
 import base64
+import http.client
 import json
 import subprocess
 import time
@@ -39,6 +40,7 @@ __all__ = [
     "read_release_version",
     "run_gh",
     "running_ota_state",
+    "running_partition",
     "running_version",
     "save_candidate",
 ]
@@ -53,6 +55,7 @@ CANDIDATE_FILES = (IMAGE_NAME, CHECKSUM_NAME, ELF_NAME)
 APPLICATION_NAME = "minicube"
 VALID_STATE = "valid"
 OTA_STATE_PREFIX = "OTA state of the running partition: "
+RUNNING_PARTITION_PREFIX = "Running partition: "
 GH_TIMEOUT_SECONDS = 300
 OTA_TIMEOUT_SECONDS = 180
 REPORT_TIMEOUT_SECONDS = 10
@@ -64,6 +67,9 @@ POLL_INTERVAL_SECONDS = 10
 # server: the command reads the version 2 more times.
 CONFIRMATION_CHECKS = 2
 CONFIRMATION_INTERVAL_SECONDS = 30
+CONFIRMATION_LIMIT_SECONDS = 180
+# A device that restarts can cut an answer.
+READ_ERRORS = (OSError, http.client.HTTPException, ValueError)
 
 type GhRunner = Callable[[Sequence[str]], bytes]
 
@@ -174,8 +180,19 @@ def find_candidate(
     Raises:
         ReleaseTestError: If no candidate of the version exists.
     """
-    output = run(["api", f"repos/{repository}/actions/artifacts?per_page=100"])
-    artifacts = json.loads(output)["artifacts"]
+    query = "per_page=100"
+    if artifact_name is not None:
+        query = f"name={artifact_name}&{query}"
+    output = run(
+        [
+            "api",
+            "--paginate",
+            "--slurp",
+            f"repos/{repository}/actions/artifacts?{query}",
+        ]
+    )
+    pages = json.loads(output)
+    artifacts = [artifact for page in pages for artifact in page["artifacts"]]
     prefix = f"{ARTIFACT_PREFIX}{version}-"
     candidates = [
         artifact
@@ -323,7 +340,8 @@ class DeviceClient:
             The text of the answer.
 
         Raises:
-            ReleaseTestError: If the device refuses the image.
+            ReleaseTestError: If the device refuses the image, or does
+                not answer.
         """
         request = urllib.request.Request(
             f"http://{self.address}/ota?confirm=yes",
@@ -340,6 +358,10 @@ class DeviceClient:
             raise ReleaseTestError(
                 f"The device answered {error.code} to /ota: {answer}"
             ) from error
+        except READ_ERRORS as error:
+            raise ReleaseTestError(
+                f"The device {self.address!r} did not answer /ota: {error}"
+            ) from error
         return body.decode("utf-8", "replace")
 
 
@@ -350,6 +372,14 @@ def running_version(report: str) -> str | None:
     if name != APPLICATION_NAME or not version:
         return None
     return version.strip()
+
+
+def running_partition(report: str) -> str | None:
+    """Return the running partition of a report, for example `app0`."""
+    for line in report.splitlines():
+        if line.startswith(RUNNING_PARTITION_PREFIX):
+            return line.removeprefix(RUNNING_PARTITION_PREFIX).strip()
+    return None
 
 
 def running_ota_state(report: str) -> str | None:
@@ -387,9 +417,71 @@ class SystemClock:
 def _read_report(device: Device) -> str | None:
     try:
         return device.report()
-    except OSError:
+    except READ_ERRORS:
         # The device restarts, or the network is not ready yet.
         return None
+
+
+def _is_new_valid_version(
+    report: str, version: str, old_partition: str | None
+) -> bool:
+    # The new image runs from the other partition. Before its restart,
+    # the old firmware can still answer with the same version.
+    return (
+        running_version(report) == version
+        and running_ota_state(report) == VALID_STATE
+        and running_partition(report) != old_partition
+    )
+
+
+def _wait_for_validation(
+    device: Device, version: str, old_partition: str | None, clock: Clock
+) -> str:
+    deadline = clock.time() + VALIDATION_LIMIT_SECONDS
+    while clock.time() < deadline:
+        clock.sleep(POLL_INTERVAL_SECONDS)
+        report = _read_report(device)
+        if report is None:
+            continue
+        if _is_new_valid_version(report, version, old_partition):
+            return report
+    raise ReleaseTestError(
+        f"The device did not validate {version!r} in "
+        f"{VALIDATION_LIMIT_SECONDS} s. Read GET / of the device."
+    )
+
+
+def _confirm_version(
+    device: Device, version: str, partition: str | None, clock: Clock
+) -> str:
+    deadline = clock.time() + CONFIRMATION_LIMIT_SECONDS
+    confirmed_count = 0
+    report = ""
+    while confirmed_count < CONFIRMATION_CHECKS:
+        if clock.time() >= deadline:
+            raise ReleaseTestError(
+                f"The device did not answer {CONFIRMATION_CHECKS} times "
+                f"in {CONFIRMATION_LIMIT_SECONDS} s after the validation. "
+                "Read GET / of the device."
+            )
+        clock.sleep(CONFIRMATION_INTERVAL_SECONDS)
+        next_report = _read_report(device)
+        if next_report is None:
+            continue
+        report = next_report
+        current_version = running_version(report)
+        if (
+            current_version != version
+            or running_partition(report) != partition
+        ):
+            raise ReleaseTestError(
+                f"The device runs {current_version!r} again, not "
+                f"{version!r}. The server can have a target version for "
+                "this device: in marbre, give it a moving track, or no "
+                "target."
+            )
+        confirmed_count += 1
+    return report
 
 
 def install_and_validate(
@@ -401,6 +493,10 @@ def install_and_validate(
     show: Callable[[str], None] = print,
 ) -> str:
     """Install an image, then wait for the validation of its version.
+
+    The new version must run from the other application partition, in
+    the OTA state `valid`. Then the function reads the version
+    `CONFIRMATION_CHECKS` more times.
 
     Args:
         device: Client of the device.
@@ -414,43 +510,19 @@ def install_and_validate(
         The last report of the device.
 
     Raises:
-        ReleaseTestError: If the device refuses the image, does not
-            validate the version in time, or goes back to another
-            version.
+        ReleaseTestError: If the device does not answer, refuses the
+            image, does not validate the version in time, or goes back
+            to another version.
     """
     if clock is None:
         clock = SystemClock()
-    show(device.install(image_path.read_bytes()).strip())
-    deadline = clock.time() + VALIDATION_LIMIT_SECONDS
-    report = None
-    while clock.time() < deadline:
-        clock.sleep(POLL_INTERVAL_SECONDS)
-        report = _read_report(device)
-        if report is None:
-            continue
-        if (
-            running_version(report) == version
-            and running_ota_state(report) == VALID_STATE
-        ):
-            break
-    else:
+    report_before = _read_report(device)
+    if report_before is None:
         raise ReleaseTestError(
-            f"The device did not validate {version!r} in "
-            f"{VALIDATION_LIMIT_SECONDS} s. Read GET / of the device."
+            "The device does not answer GET /. Check its address."
         )
+    old_partition = running_partition(report_before)
+    show(device.install(image_path.read_bytes()).strip())
+    report = _wait_for_validation(device, version, old_partition, clock)
     show(f"The device validated {version}.")
-    for _ in range(CONFIRMATION_CHECKS):
-        clock.sleep(CONFIRMATION_INTERVAL_SECONDS)
-        next_report = _read_report(device)
-        if next_report is None:
-            continue
-        report = next_report
-        current_version = running_version(report)
-        if current_version != version:
-            raise ReleaseTestError(
-                f"The device runs {current_version!r} again, not "
-                f"{version!r}. The server can have a target version for "
-                "this device: in marbre, give it a moving track, or no "
-                "target."
-            )
-    return report
+    return _confirm_version(device, version, running_partition(report), clock)
