@@ -26,8 +26,9 @@ Other GeekMagic models, for example the SmallTV Pro, have other pins or another 
 5. Done: the owner selected path A: still PNG images from a larapaper server, as a TRMNL device ([trmnl-protocol.md](docs/trmnl-protocol.md)).
 6. Done: the [minicube firmware](#minicube-firmware) 0.2.1, a TRMNL client of larapaper with a clock screen ([minicube-firmware.md](docs/minicube-firmware.md)). On 2026-11-20, it became the permanent firmware of the device.
 7. Done: the server marbre replaces larapaper (separate repository `owpac/marbre`).
-8. Done: the minicube firmware 0.4.4 plays the GIF files of marbre from a cache in LittleFS, and installs the firmware updates of marbre. Its image has no Wi-Fi network and no server. Since 2026-11-22, the device has no official firmware: the 2 application partitions hold minicube.
-9. Next: the Monitor screen (AIDA64), a device token, and a CI that builds the images.
+8. Done: the minicube firmware (versions 0.3.0 to 0.4.4) plays the GIF files of marbre from a cache in LittleFS, and installs the firmware updates of marbre. Its image has no Wi-Fi network and no server. Since 2026-11-22, the device has no official firmware: the 2 application partitions hold minicube.
+9. Done: a CI builds the firmware, and the [releases](#releases) publish it for marbre.
+10. Next: the Monitor screen (AIDA64) and a device token.
 
 ## Folders
 
@@ -37,6 +38,8 @@ Other GeekMagic models, for example the SmallTV Pro, have other pins or another 
 | `tools/` | `minicube-tools`, the Python tools of the firmware: downloads, Rust toolchain, build, contents of an image | yes |
 | `firmware/` | Rust workspace of the firmware: `minicube`, `rescue`, `bench`, their shared library `device`, and `logic` (code of minicube without ESP-IDF, with tests on the computer) | yes |
 | `downloads.toml` | Files to download, with their SHA-256 | yes |
+| `.github/` | The CI, the release workflows, the build action of the releases, Dependabot | yes |
+| `VERSION`, `CHANGELOG.md` | The last release and its changes ([Releases](#releases)) | yes |
 | `work/` | Flash dumps, copies of device files, firmware build output | no |
 | `.tools/` | Rust, ESP-IDF, caches, temporary files | no (except `.tools/tmp/.gitkeep`) |
 
@@ -66,7 +69,7 @@ The [minicube firmware](#minicube-firmware) and the [bench firmware](#bench-firm
 
 ### Rust toolchain
 
-The Rust tools are for macOS on Apple silicon. `downloads.toml` gives the version and the SHA-256 of each downloaded binary.
+The Rust tools are for macOS on Apple silicon, and for Linux x86_64 (the runners of the CI). `downloads.toml` gives the version and the SHA-256 of each downloaded binary. On Linux, fetch the groups `rustup-linux espup-linux ldproxy-linux`.
 
 ```sh
 mise exec -- uv run --project tools minicube-tools fetch rustup espup ldproxy
@@ -141,7 +144,7 @@ curl -X POST --data-binary @work/firmware/minicube.bin 'http://<address>/ota?con
 
 ## minicube firmware
 
-The minicube firmware (`firmware/minicube/`, version 0.4.4) is the permanent firmware of the device. It gets 240 x 240 PNG images and GIF files from marbre with the TRMNL BYOS protocol and the extensions of marbre (HTTPS), it installs the firmware updates of marbre, and it shows a clock. [minicube-firmware.md](docs/minicube-firmware.md) gives the behavior, the settings, the endpoints, the validation, the updates, the safe mode and the tests on the device.
+The minicube firmware (`firmware/minicube/`) is the permanent firmware of the device. `VERSION` gives its last release. It gets 240 x 240 PNG images and GIF files from marbre with the TRMNL BYOS protocol and the extensions of marbre (HTTPS), it installs the firmware updates of marbre, and it shows a clock. [minicube-firmware.md](docs/minicube-firmware.md) gives the behavior, the settings, the endpoints, the validation, the updates, the safe mode and the tests on the device.
 
 ```sh
 mise exec -- uv run --project tools minicube-tools rust run -- cargo test -p minicube-logic --target aarch64-apple-darwin
@@ -199,6 +202,40 @@ Each tool of the project keeps its files in the repository:
 
 To remove all the local files, remove `.tools/` and `work/`, then run `mise prune` to remove Python 3.14 if no other project uses it.
 
+## Releases
+
+The version of minicube is `YYYY.M.N`: the year, the month, and a number in the month. The workflows of [owpac/actions](https://github.com/owpac/actions) make the releases (`.github/workflows/release*.yml`):
+
+1. After each push to `main`, the workflow `release-pr` opens or updates the pull request "chore: release YYYY.M.N". It writes the version in `VERSION`, `firmware/minicube/Cargo.toml`, `firmware/Cargo.lock` and `firmware/minicube/sdkconfig.defaults`, and all of `CHANGELOG.md` from the commit messages.
+2. The pull request is a draft. Its workflow `release` builds the candidate: `minicube.bin`, `minicube.bin.sha256` and `minicube.elf`. A commit that changes only the documentation keeps the candidate. A new candidate converts the pull request to a draft again.
+3. A person tests the candidate on the device (see below), then marks the pull request as ready: `gh pr ready release`.
+4. The workflow `release-merge` merges the pull request at 19:00 UTC. To merge at once, run `gh workflow run release-merge.yml`.
+5. The merge starts the workflow `release` on `main`. It tags the commit and publishes a GitHub release with the same 3 files, with no new build.
+6. marbre reads the releases of this repository, and downloads `minicube.bin`. The device installs it when its track in marbre gives this version.
+
+Test the candidate of the release pull request:
+
+1. In marbre, give the device a moving track (stable by default), or no target version. If not, marbre installs another version during the test.
+2. Run the test command. It downloads the newest candidate with `gh`, and checks its SHA-256 and its version. Then it asks a question, installs the image with `/ota`, and waits for the validation (approximately 2 min):
+
+   ```sh
+   mise exec -- uv run --project tools minicube-tools release test <address>
+   ```
+
+3. Look at the display during the test: an image of the server, then the GIF files.
+4. If the device works, run `gh pr ready release`.
+
+Merge the release pull request with `release-merge`, not with the button of GitHub. A merge with the button or with `gh pr merge` gives the name of your GitHub profile to the commit.
+
+Download a version:
+
+- `https://github.com/owpac/minicube/releases/download/<version>/minicube.bin`
+- the last version: `https://github.com/owpac/minicube/releases/latest/download/minicube.bin`
+
+The image also contains its version. `minicube.bin.sha256` gives its SHA-256.
+
+The repository needs the GitHub App of the releases, with the variable `RELEASE_APP_CLIENT_ID` and the secret `RELEASE_APP_PRIVATE_KEY` (section "Prepare the project" of the README of owpac/actions). If a release does not complete, read the section "Recover a failed release" of this README.
+
 ## Development
 
 ```sh
@@ -208,6 +245,10 @@ mise exec -- uv run ruff check src tests
 mise exec -- uv run mypy src tests
 mise exec -- uv run pytest
 ```
+
+The CI (`.github/workflows/ci.yml`) runs these checks, `cargo fmt`, the tests of `minicube-logic` and the build of the firmware. It runs on each push to `main`, and in each pull request that changes the firmware or its tools. Dependabot opens one pull request each month for each ecosystem: the crates, the Python packages and the GitHub actions.
+
+The commit messages obey [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:`, `docs:`, `refactor:`, `perf:`, `test:`, `build:`, `ci:` or `chore:`, with a scope if it helps (`feat(minicube):`). A `!` after the type marks a breaking change (`feat(minicube)!:`). The changelog of each release comes from these messages.
 
 ## License
 
