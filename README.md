@@ -1,18 +1,24 @@
 # minicube
 
-Personal firmware for the GeekMagic Cube-Max, a small desk display with an ESP32.
+minicube is a firmware in Rust (`esp-idf-svc`) for a small ESP32 display of 240 x 240 pixels. It gets its images from a server with the [TRMNL protocol](docs/trmnl-protocol.md) (BYOS):
 
-The firmware is written in Rust, with `esp-idf-svc`.
+- PNG images, from each TRMNL server.
+- GIF animations and firmware updates (OTA), with the extensions of the server marbre.
+- A clock screen. The device also shows it when the server does not answer.
+
+The device keeps its Wi-Fi network and its server in its NVS: the firmware image has no secret. A new device opens an access point for its setup.
 
 ## Supported hardware
 
-minicube runs only on the GeekMagic Cube-Max. The tests used one device with these parts:
+The firmware needs these parts:
 
-- An ESP32-D0WD (classic ESP32, 2 cores), with no PSRAM.
-- A flash of 8 MB, with the partition table of the device: 2 application partitions of 2.125 MB (`app0` and `app1`), and LittleFS (`spiffs`). The bootloader has the rollback option.
+- An ESP32 (classic, Xtensa LX6). A PSRAM is not necessary.
+- A flash of 8 MB, with this partition table: 2 application partitions of 2.125 MB (`app0` and `app1`), and LittleFS (`spiffs`). The bootloader has the rollback option.
 - A display ST7789 of 240 x 240 pixels on SPI, a backlight on GPIO 25 (inverted PWM), and a touch pad on GPIO 32.
 
-Other GeekMagic models, for example the SmallTV Pro, have other pins or another flash: minicube does not support them. [hardware.md](docs/hardware.md) gives the details. [minicube-firmware.md](docs/minicube-firmware.md) gives the first installation from the official firmware.
+The tested device is the GeekMagic Cube-Max (ESP32-D0WD, no PSRAM). Another device with the same parts, the same pins and the same partition table can work, but it has no test. Other GeekMagic models, for example the SmallTV Pro, have other pins or another flash.
+
+[hardware.md](docs/hardware.md) gives the pins and the partitions. [minicube-firmware.md](docs/minicube-firmware.md) gives the first installation from the official firmware of the Cube-Max.
 
 ## Status
 
