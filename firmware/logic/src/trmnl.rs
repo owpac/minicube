@@ -1,10 +1,10 @@
 //! Messages of the TRMNL BYOS protocol, with the extensions of marbre.
 //!
 //! Sources: the API client of `trmnl-firmware` 1.8.20, the controllers
-//! of larapaper 0.48.0 (`docs/larapaper.md`), and `docs/protocol.md` of
-//! marbre for the extensions: the header `Capabilities`, the GIF files,
-//! the fields `image_type`, `image_size` and `image_sha256`, and the
-//! headers of the device profile.
+//! of larapaper 0.48.0, and `docs/protocol.md` of marbre for the
+//! extensions: the header `Capabilities`, the GIF files, the fields
+//! `image_type`, `image_size` and `image_sha256`, and the headers of
+//! the device profile. `docs/trmnl-protocol.md` gives the messages.
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;

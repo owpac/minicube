@@ -1,6 +1,6 @@
 # minicube firmware
 
-The minicube firmware (`firmware/minicube/`, version 0.4.4) is the permanent firmware of the Cube-Max. It is a TRMNL client of a marbre server, with the extensions of marbre: GIF files and firmware updates (`docs/protocol.md` of marbre). It also works with larapaper, with PNG images only (path A, see [larapaper.md](larapaper.md) and [performance.md](performance.md)). It also has internal screens: the clock now, and the Monitor screen (AIDA64) in a later task.
+The minicube firmware (`firmware/minicube/`, version 0.4.4) is the permanent firmware of the Cube-Max. It is a TRMNL client of a marbre server, with the extensions of marbre: GIF files and firmware updates ([trmnl-protocol.md](trmnl-protocol.md)). It also works with larapaper, with PNG images only (path A, see [performance.md](performance.md)). It also has internal screens: the clock now, and the Monitor screen (AIDA64) in a later task.
 
 The image of the firmware is general: it has no Wi-Fi network and no server. The device keeps these settings in its NVS (see [Configuration of a new device](#configuration-of-a-new-device)).
 
@@ -176,7 +176,7 @@ The firmware keeps its settings in the NVS namespace `minicube`. It writes a key
 | Key | Contents | Default |
 |-----|----------|---------|
 | `wifi_ssid`, `wifi_pass` | Wi-Fi network | none |
-| `server_url` | URL of the server, for example `https://example.com` | none |
+| `server_url` | URL of the server, with the default port of its scheme (see [trmnl-protocol.md](trmnl-protocol.md#transport)) | none |
 | `tz` | Time zone, POSIX format | `CET-1CEST,M3.5.0,M10.5.0/3` (Europe/Paris) |
 | `ntp_server` | First NTP server | `pool.ntp.org` |
 | `day_level`, `night_level` | Backlight level, 0 to 255 | 255, 20 |
@@ -212,7 +212,7 @@ The image has no Wi-Fi network and no server. A new device, or a device with an 
 2. At the start, the device opens the access point `minicube-setup`. The status screen shows the password and the URL.
 3. Connect a phone or a computer to the network `minicube-setup`, with the password of the screen.
 4. Open `http://192.168.71.1/setup`.
-5. Give the Wi-Fi network, the Wi-Fi password and the URL of the server, for example `https://example.com`. Then send the form.
+5. Give the Wi-Fi network, the Wi-Fi password and the URL of the server. Then send the form.
 6. Open the pairing of the device in marbre. The next `/api/setup` gives the API key.
 
 An update keeps the NVS: the device keeps its Wi-Fi network and its server.
@@ -312,7 +312,7 @@ The next start of minicube shows the trace in `GET /`, line "Previous start". An
 
 ## Measurements on the device
 
-Installations 3, 4 and 5 of 2026-11-20, with a larapaper server (HTTPS), and the 2 test recipes of [larapaper.md](larapaper.md).
+Installations 3, 4 and 5 of 2026-11-20, with a larapaper server (HTTPS) and 2 test recipes.
 
 | Step | Smallest free internal RAM | Largest free block |
 |------|----------------------------|--------------------|

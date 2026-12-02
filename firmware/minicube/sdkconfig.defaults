@@ -25,6 +25,6 @@ CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 # The main loop does the TLS handshake of the HTTP client.
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=20480
 
-# The common root certificates are sufficient: the chain of
-# example.com ends at ISRG Root X1 (test of 2026-11-20).
+# The common root certificates are sufficient: the Let's Encrypt
+# chain of the test server ends at ISRG Root X1 (test of 2026-11-20).
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN=y
