@@ -1,6 +1,6 @@
 # minicube firmware
 
-The minicube firmware (`firmware/minicube/`, version 0.4.4) is the permanent firmware of the Cube-Max. It is a TRMNL client of a marbre server, with the extensions of marbre: GIF files and firmware updates ([trmnl-protocol.md](trmnl-protocol.md)). It also works with larapaper, with PNG images only (path A, see [performance.md](performance.md)). It also has internal screens: the clock now, and the Monitor screen (AIDA64) in a later task.
+The minicube firmware (`firmware/minicube/`) is the permanent firmware of the Cube-Max. `VERSION` at the root of the repository gives its last release. It is a TRMNL client of a marbre server, with the extensions of marbre: GIF files and firmware updates ([trmnl-protocol.md](trmnl-protocol.md)). It also works with larapaper, with PNG images only (path A, see [performance.md](performance.md)). It also has internal screens: the clock now, and the Monitor screen (AIDA64) in a later task.
 
 The image of the firmware is general: it has no Wi-Fi network and no server. The device keeps these settings in its NVS (see [Configuration of a new device](#configuration-of-a-new-device)).
 

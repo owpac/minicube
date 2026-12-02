@@ -1,0 +1,22 @@
+# Merges the release pull request each day at 19:00 UTC, with the
+# workflow release-merge.yml of owpac/actions: only if it is not a draft,
+# if all its checks pass, and if it is on the head of main. Run it at
+# once with `gh workflow run release-merge.yml`.
+name: release-merge
+
+on:
+  schedule:
+    - cron: "0 19 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release-merge:
+    uses: owpac/actions/.github/workflows/release-merge.yml@da8021d2ef1bbc9e3244cf967b253626f6b15edf # 2026.11.7
+    with:
+      release-app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+      runner-x64: ${{ vars.RUNNER_X64 || 'ubuntu-24.04' }}
+    secrets:
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}

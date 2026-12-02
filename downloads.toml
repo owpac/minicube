@@ -6,6 +6,9 @@
 
 # The 3 groups that follow give the Rust tools of the firmware. The
 # binaries are for macOS on Apple silicon (aarch64-apple-darwin).
+# The groups with the suffix -linux give the same versions for Linux
+# x86_64 (the runners of the CI), in a separate folder: the 2 rustup
+# installers have the same file name.
 
 [groups.rustup]
 description = "rustup-init 1.29.3, the installer of rustup"
@@ -33,3 +36,30 @@ destination = ".tools/downloads"
 [[groups.ldproxy.files]]
 path = "ldproxy-aarch64-apple-darwin.zip"
 sha256 = "f6e1e706deda35be4a13f4a8b091ee20421efc71d57c1de5d8eb0c0be7800422"
+
+[groups.rustup-linux]
+description = "rustup-init 1.29.3 for Linux x86_64"
+base_url = "https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-unknown-linux-gnu/"
+destination = ".tools/downloads/linux-x86_64"
+
+[[groups.rustup-linux.files]]
+path = "rustup-init"
+sha256 = "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55"
+
+[groups.espup-linux]
+description = "espup 0.19.0 for Linux x86_64"
+base_url = "https://github.com/esp-rs/espup/releases/download/v0.19.0/"
+destination = ".tools/downloads/linux-x86_64"
+
+[[groups.espup-linux.files]]
+path = "espup-x86_64-unknown-linux-gnu"
+sha256 = "f31411c64dffff4da0f0e23c432b9a5fda48942ff8695b8b21009ceb7007bcc0"
+
+[groups.ldproxy-linux]
+description = "ldproxy 0.3.2 for Linux x86_64"
+base_url = "https://github.com/esp-rs/embuild/releases/download/ldproxy-v0.3.2/"
+destination = ".tools/downloads/linux-x86_64"
+
+[[groups.ldproxy-linux.files]]
+path = "ldproxy-x86_64-unknown-linux-gnu.zip"
+sha256 = "fb7792b951ef5540bea3d840b6f38545dc202f78fcd73009d384c14c3f0a1ad2"

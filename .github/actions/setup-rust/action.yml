@@ -1,0 +1,29 @@
+# Installs the tools of minicube on a Linux x86_64 runner: mise, Python
+# (mise.toml), uv, then the Rust toolchain of the firmware with
+# `minicube-tools rust install` (the same command as on the Mac).
+# rustup, the esp toolchain and ldproxy stay in .tools/, in a cache.
+name: setup-rust
+description: Install Python, uv and the Rust toolchain of the minicube firmware.
+runs:
+  using: composite
+  steps:
+    - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+      with:
+        version: 2026.10.17
+    - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      with:
+        enable-cache: false
+    - id: rust-cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          .tools/rustup
+          .tools/cargo
+          .tools/rust
+          .tools/home
+        key: rust-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('downloads.toml', 'tools/src/minicube_tools/rust_setup.py', 'firmware/rust-toolchain.toml') }}
+    - if: steps.rust-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        mise exec -- uv run --project tools minicube-tools fetch rustup-linux espup-linux ldproxy-linux
+        mise exec -- uv run --project tools minicube-tools rust install

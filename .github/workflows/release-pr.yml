@@ -1,0 +1,35 @@
+# Keeps the pull request "chore: release YYYY.M.N" up to date, with the
+# workflow release-pr.yml of owpac/actions: the next version in VERSION
+# and in the version files of the firmware, and all of CHANGELOG.md.
+#
+# manual-test: the pull request opens as a draft. Test the firmware of
+# its candidate on the device, then mark the pull request as ready for
+# review (README, section "Releases").
+#
+# The repository needs the variable RELEASE_APP_CLIENT_ID and the secret
+# RELEASE_APP_PRIVATE_KEY of the GitHub App of the releases.
+name: release-pr
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 0 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release-pr:
+    uses: owpac/actions/.github/workflows/release-pr.yml@da8021d2ef1bbc9e3244cf967b253626f6b15edf # 2026.11.7
+    with:
+      release-app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+      runner-x64: ${{ vars.RUNNER_X64 || 'ubuntu-24.04' }}
+      manual-test: true
+      version-files: |
+        firmware/minicube/Cargo.toml ^version = "(.+)"$
+        firmware/Cargo.lock ^name = "minicube"\nversion = "(.+)"$
+        firmware/minicube/sdkconfig.defaults ^CONFIG_APP_PROJECT_VER="(.+)"$
+    secrets:
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}

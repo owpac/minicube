@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import zipfile
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from minicube_tools.errors import MinicubeError
@@ -20,7 +21,9 @@ from minicube_tools.project import ProjectPaths
 
 __all__ = [
     "ESP_TOOLCHAIN_VERSION",
+    "PlatformDownloads",
     "RustSetupError",
+    "downloads_for_platform",
     "install_rust",
     "isolated_environment",
     "read_export_file",
@@ -29,10 +32,7 @@ __all__ = [
 ]
 
 RUSTUP_INIT_NAME = "rustup-init"
-ESPUP_NAME = "espup-aarch64-apple-darwin"
-LDPROXY_ARCHIVE_NAME = "ldproxy-aarch64-apple-darwin.zip"
 LDPROXY_NAME = "ldproxy"
-SUPPORTED_PLATFORM = ("Darwin", "arm64")
 
 # Version of the Rust compiler for Xtensa (esp-rs/rust-build).
 ESP_TOOLCHAIN_VERSION = "1.100.0.0"
@@ -61,6 +61,55 @@ LIBCLANG_PATH_VARIABLE = "LIBCLANG_PATH"
 
 class RustSetupError(MinicubeError):
     """The Rust toolchain cannot be installed or used."""
+
+
+@dataclass(frozen=True)
+class PlatformDownloads:
+    """Downloaded Rust tools of one platform, from `downloads.toml`.
+
+    Attributes:
+        subfolder: Folder of the files in `.tools/downloads/`, or `None`
+            for `.tools/downloads/` itself.
+        rustup_group: Group of the rustup installer.
+        espup_name: File name of espup.
+        espup_group: Group of espup.
+        ldproxy_archive_name: File name of the ZIP archive of ldproxy.
+        ldproxy_group: Group of ldproxy.
+    """
+
+    subfolder: str | None
+    rustup_group: str
+    espup_name: str
+    espup_group: str
+    ldproxy_archive_name: str
+    ldproxy_group: str
+
+    def folder(self, paths: ProjectPaths) -> Path:
+        """Return the folder of the downloaded files."""
+        if self.subfolder is None:
+            return paths.downloads
+        return paths.downloads / self.subfolder
+
+
+# The Mac of the developer, and the Linux runners of the CI.
+PLATFORM_DOWNLOADS: dict[tuple[str, str], PlatformDownloads] = {
+    ("Darwin", "arm64"): PlatformDownloads(
+        subfolder=None,
+        rustup_group="rustup",
+        espup_name="espup-aarch64-apple-darwin",
+        espup_group="espup",
+        ldproxy_archive_name="ldproxy-aarch64-apple-darwin.zip",
+        ldproxy_group="ldproxy",
+    ),
+    ("Linux", "x86_64"): PlatformDownloads(
+        subfolder="linux-x86_64",
+        rustup_group="rustup-linux",
+        espup_name="espup-x86_64-unknown-linux-gnu",
+        espup_group="espup-linux",
+        ldproxy_archive_name="ldproxy-x86_64-unknown-linux-gnu.zip",
+        ldproxy_group="ldproxy-linux",
+    ),
+}
 
 
 def _rustup_home(paths: ProjectPaths) -> Path:
@@ -182,17 +231,33 @@ def rust_environment(
     return environment
 
 
-def _check_platform() -> None:
-    platform_key = (platform.system(), platform.machine())
-    if platform_key != SUPPORTED_PLATFORM:
+def downloads_for_platform(system: str, machine: str) -> PlatformDownloads:
+    """Return the downloaded Rust tools of a platform.
+
+    Args:
+        system: Name of the operating system, from `platform.system()`.
+        machine: Name of the processor, from `platform.machine()`.
+
+    Returns:
+        The file names and the groups of `downloads.toml` for the
+        platform.
+
+    Raises:
+        RustSetupError: If `downloads.toml` has no Rust tools for the
+            platform.
+    """
+    platform_downloads = PLATFORM_DOWNLOADS.get((system, machine))
+    if platform_downloads is None:
+        supported_platforms = sorted(PLATFORM_DOWNLOADS)
         raise RustSetupError(
-            "downloads.toml has the Rust tools for macOS on Apple "
-            f"silicon only, not for {platform_key!r}."
+            "downloads.toml has the Rust tools for the platforms "
+            f"{supported_platforms!r} only, not for {(system, machine)!r}."
         )
+    return platform_downloads
 
 
-def _downloaded_file(paths: ProjectPaths, file_name: str, group: str) -> Path:
-    file_path = paths.downloads / file_name
+def _downloaded_file(folder: Path, file_name: str, group: str) -> Path:
+    file_path = folder / file_name
     if not file_path.is_file():
         raise RustSetupError(
             f"{str(file_path)!r} is missing. Run `minicube-tools "
@@ -215,13 +280,18 @@ def _is_toolchain_installed(paths: ProjectPaths) -> bool:
     return installed_version == ESP_TOOLCHAIN_VERSION
 
 
-def _install_rustup(paths: ProjectPaths, environment: dict[str, str]) -> None:
+def _install_rustup(
+    paths: ProjectPaths,
+    downloads: PlatformDownloads,
+    environment: dict[str, str],
+) -> None:
     if (_cargo_bin(paths) / "rustup").is_file():
         return
     installer_path = paths.tools / "rust" / RUSTUP_INIT_NAME
-    _install_executable(
-        _downloaded_file(paths, RUSTUP_INIT_NAME, "rustup"), installer_path
+    installer_download = _downloaded_file(
+        downloads.folder(paths), RUSTUP_INIT_NAME, downloads.rustup_group
     )
+    _install_executable(installer_download, installer_path)
     # espup installs the only toolchain. rustup must not change the
     # shell files of the user.
     subprocess.run(
@@ -241,14 +311,17 @@ def _install_rustup(paths: ProjectPaths, environment: dict[str, str]) -> None:
 
 
 def _install_esp_toolchain(
-    paths: ProjectPaths, environment: dict[str, str]
+    paths: ProjectPaths,
+    downloads: PlatformDownloads,
+    environment: dict[str, str],
 ) -> None:
     if _is_toolchain_installed(paths):
         return
     espup_path = _cargo_bin(paths) / "espup"
-    _install_executable(
-        _downloaded_file(paths, ESPUP_NAME, "espup"), espup_path
+    espup_download = _downloaded_file(
+        downloads.folder(paths), downloads.espup_name, downloads.espup_group
     )
+    _install_executable(espup_download, espup_path)
     # `--std` skips GCC: esp-idf-sys installs the GCC of ESP-IDF.
     subprocess.run(
         [
@@ -273,11 +346,17 @@ def _install_esp_toolchain(
     )
 
 
-def _install_ldproxy(paths: ProjectPaths) -> None:
+def _install_ldproxy(
+    paths: ProjectPaths, downloads: PlatformDownloads
+) -> None:
     ldproxy_path = _cargo_bin(paths) / LDPROXY_NAME
     if ldproxy_path.is_file():
         return
-    archive_path = _downloaded_file(paths, LDPROXY_ARCHIVE_NAME, "ldproxy")
+    archive_path = _downloaded_file(
+        downloads.folder(paths),
+        downloads.ldproxy_archive_name,
+        downloads.ldproxy_group,
+    )
     with zipfile.ZipFile(archive_path) as archive:
         archive.extract(LDPROXY_NAME, path=ldproxy_path.parent)
     ldproxy_path.chmod(EXECUTABLE_MODE)
@@ -289,9 +368,11 @@ def install_rust(
 ) -> Path:
     """Install rustup, the `esp` toolchain and ldproxy in `.tools/`.
 
-    The downloaded files must be in `.tools/downloads/`: run
-    `minicube-tools fetch rustup espup ldproxy` first. The function
-    does not install again a part that is already installed.
+    The downloaded files of the platform must be in
+    `.tools/downloads/`: run `minicube-tools fetch rustup espup
+    ldproxy` first (on Linux: `rustup-linux espup-linux
+    ldproxy-linux`). The function does not install again a part
+    that is already installed.
 
     Args:
         paths: Paths of the repository.
@@ -304,13 +385,13 @@ def install_rust(
         RustSetupError: If the platform is not supported, or if a
             downloaded file is missing.
     """
-    _check_platform()
+    downloads = downloads_for_platform(platform.system(), platform.machine())
     environment = isolated_environment(paths, base_environment)
     Path(environment["HOME"]).mkdir(parents=True, exist_ok=True)
     _export_file(paths).parent.mkdir(parents=True, exist_ok=True)
-    _install_rustup(paths, environment)
-    _install_esp_toolchain(paths, environment)
-    _install_ldproxy(paths)
+    _install_rustup(paths, downloads, environment)
+    _install_esp_toolchain(paths, downloads, environment)
+    _install_ldproxy(paths, downloads)
     return _cargo_bin(paths)
 
 

@@ -2,9 +2,12 @@ from pathlib import Path
 
 import pytest
 
+from minicube_tools.manifest import load_manifest
 from minicube_tools.project import ProjectPaths
 from minicube_tools.rust_setup import (
+    PLATFORM_DOWNLOADS,
     RustSetupError,
+    downloads_for_platform,
     isolated_environment,
     read_export_file,
     rust_environment,
@@ -131,3 +134,55 @@ def test_rust_environment_refuses_another_toolchain_version(
 
     with pytest.raises(RustSetupError, match="rust install"):
         rust_environment(paths, {"PATH": "/usr/bin"})
+
+
+@pytest.mark.parametrize(
+    ("system", "machine", "espup_name", "subfolder"),
+    [
+        ("Darwin", "arm64", "espup-aarch64-apple-darwin", None),
+        (
+            "Linux",
+            "x86_64",
+            "espup-x86_64-unknown-linux-gnu",
+            "linux-x86_64",
+        ),
+    ],
+    ids=["macos-arm64", "linux-x86_64"],
+)
+def test_downloads_for_platform_gives_the_files_of_the_platform(
+    system: str, machine: str, espup_name: str, subfolder: str | None
+) -> None:
+    downloads = downloads_for_platform(system, machine)
+
+    assert downloads.espup_name == espup_name
+    assert downloads.subfolder == subfolder
+
+
+def test_downloads_for_platform_refuses_an_unknown_platform() -> None:
+    with pytest.raises(RustSetupError, match="'Linux', 'aarch64'"):
+        downloads_for_platform("Linux", "aarch64")
+
+
+def test_platform_downloads_folder_is_in_the_downloads_folder(
+    paths: ProjectPaths,
+) -> None:
+    linux_downloads = downloads_for_platform("Linux", "x86_64")
+    macos_downloads = downloads_for_platform("Darwin", "arm64")
+
+    assert linux_downloads.folder(paths) == (
+        paths.root / ".tools/downloads/linux-x86_64"
+    )
+    assert macos_downloads.folder(paths) == paths.root / ".tools/downloads"
+
+
+def test_platform_downloads_groups_exist_in_the_manifest() -> None:
+    manifest_path = Path(__file__).parents[2] / "downloads.toml"
+    groups = load_manifest(manifest_path)
+
+    for downloads in PLATFORM_DOWNLOADS.values():
+        group_names = (
+            downloads.rustup_group,
+            downloads.espup_group,
+            downloads.ldproxy_group,
+        )
+        assert set(group_names) <= set(groups)
