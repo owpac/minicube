@@ -1,8 +1,21 @@
-# Dependabot opens a pull request each month for each ecosystem: the
-# crates of the firmware, the Python packages of the tools, and the
-# GitHub actions (pinned by SHA), also in the composite actions. The
-# cooldown keeps a new version out for 14 days: a version with a problem
-# has the time to be withdrawn.
+# Dependabot examines each ecosystem each week: the crates of the
+# firmware, the Python packages of the tools, and the GitHub actions
+# (pinned by SHA), also in the composite actions. It opens one pull
+# request for each group:
+# - cargo: the crates.
+# - uv: the Python packages.
+# - owpac: the actions of owpac (owpac/*), for example the reusable
+#   workflows of owpac/actions.
+# - actions: the actions of the other owners.
+# The cooldown keeps a new version out for 14 days: a version with a
+# problem has the time to be withdrawn.
+#
+# The actions of owpac have no cooldown: we publish them. Thus a release
+# of owpac/actions gets its pull request in 1 week or less. Each update
+# of a pull request starts the CI again: the weekly schedule keeps the
+# number of runs low. Before the merge, read the changelog of
+# owpac/actions: a breaking change (**Breaking:**) can make a change of
+# the workflows necessary.
 #
 # Dependabot does not read these files. Change them by hand:
 # - firmware/components_esp32.lock: the ESP-IDF components (LittleFS).
@@ -16,7 +29,7 @@ updates:
   - package-ecosystem: cargo
     directory: /firmware
     schedule:
-      interval: monthly
+      interval: weekly
     cooldown:
       default-days: 14
     groups:
@@ -25,7 +38,7 @@ updates:
   - package-ecosystem: uv
     directory: /tools
     schedule:
-      interval: monthly
+      interval: weekly
     cooldown:
       default-days: 14
     groups:
@@ -37,9 +50,13 @@ updates:
       - /.github/actions/release-build
       - /.github/actions/setup-rust
     schedule:
-      interval: monthly
+      interval: weekly
     cooldown:
       default-days: 14
+      exclude: ["owpac/*"]
     groups:
+      owpac:
+        patterns: ["owpac/*"]
       actions:
         patterns: ["*"]
+        exclude-patterns: ["owpac/*"]
