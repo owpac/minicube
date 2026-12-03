@@ -1,7 +1,9 @@
-# Dependabot opens a pull request each month for the crates of the
-# firmware and for the Python packages of the tools. It examines the
-# GitHub actions (pinned by SHA) each week, also in the composite actions,
-# and opens one pull request for each group:
+# Dependabot examines each ecosystem each week: the crates of the
+# firmware, the Python packages of the tools, and the GitHub actions
+# (pinned by SHA), also in the composite actions. It opens one pull
+# request for each group:
+# - cargo: the crates.
+# - uv: the Python packages.
 # - owpac: the actions of owpac (owpac/*), for example the reusable
 #   workflows of owpac/actions.
 # - actions: the actions of the other owners.
@@ -27,7 +29,7 @@ updates:
   - package-ecosystem: cargo
     directory: /firmware
     schedule:
-      interval: monthly
+      interval: weekly
     cooldown:
       default-days: 14
     groups:
@@ -36,7 +38,7 @@ updates:
   - package-ecosystem: uv
     directory: /tools
     schedule:
-      interval: monthly
+      interval: weekly
     cooldown:
       default-days: 14
     groups:
