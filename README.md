@@ -240,7 +240,7 @@ Download a version:
 
 The image also contains its version. `minicube.bin.sha256` gives its SHA-256.
 
-The repository needs the GitHub App of the releases, with the variable `RELEASE_APP_CLIENT_ID` and the secret `RELEASE_APP_PRIVATE_KEY` (section "Prepare the project" of the README of owpac/actions). If a release does not complete, read the section "Recover a failed release" of this README.
+The repository needs the GitHub App of the releases, with the variable `RELEASE_APP_CLIENT_ID` and the secret `RELEASE_APP_PRIVATE_KEY` (section "Prepare the project" of the README of owpac/actions). If a release does not complete, read the section "Recover a failed release" of this README. The App must have the permission Workflows (read and write): the workflow `release` pushes the tag with a token of the App.
 
 ## Development
 

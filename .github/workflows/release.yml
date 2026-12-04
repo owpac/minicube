@@ -8,6 +8,11 @@
 #   files in a GitHub release, with no new build. marbre downloads
 #   minicube.bin from the release.
 # The other pull requests do not build here: ci.yml builds the firmware.
+#
+# A token of the GitHub App of the releases pushes the tag. GitHub refuses
+# a tag of GITHUB_TOKEN if a commit on main after the release commit
+# changes a workflow file. The App must have the permission Workflows
+# (read and write).
 name: release
 
 on:
@@ -20,7 +25,7 @@ permissions:
 
 jobs:
   release:
-    uses: owpac/actions/.github/workflows/release-files.yml@6b3eab2e9b63237e4f87e8931403a709115f0b90 # 2026.12.2
+    uses: owpac/actions/.github/workflows/release-files.yml@b649961ccbab44018ea9999b8601ce1c58810605 # 2026.12.4
     permissions:
       contents: write
       actions: write
@@ -47,4 +52,7 @@ jobs:
         .github/workflows/ci.yml
       manual-test: true
       check-pull-requests: false
+      release-app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
       runner-x64: ${{ vars.RUNNER_X64 || 'ubuntu-24.04' }}
+    secrets:
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
