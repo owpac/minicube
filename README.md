@@ -3,7 +3,7 @@
 minicube is a firmware in Rust (`esp-idf-svc`) for a small ESP32 display of 240 x 240 pixels. It gets its images from a server with the [TRMNL protocol](docs/trmnl-protocol.md) (BYOS):
 
 - PNG images, from each TRMNL server.
-- GIF animations and firmware updates (OTA), with the extensions of the server marbre.
+- GIF animations, firmware updates (OTA) and the backlight setting of the device page, with the extensions of the server marbre.
 - A clock screen. The device also shows it when the server does not answer.
 
 The device keeps its Wi-Fi network and its server in its NVS: the firmware image has no secret. A new device opens an access point for its setup.

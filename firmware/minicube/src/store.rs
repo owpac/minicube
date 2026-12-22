@@ -137,10 +137,16 @@ impl Store {
         self.set_text(key::SERVER_URL, &settings.server_url);
         self.set_text(key::TIME_ZONE, &settings.time_zone);
         self.set_text(key::NTP_SERVER, &settings.ntp_server);
-        self.set_u8(key::DAY_LEVEL, settings.schedule.day_level);
-        self.set_u8(key::NIGHT_LEVEL, settings.schedule.night_level);
-        self.set_u16(key::NIGHT_START, settings.schedule.night_start);
-        self.set_u16(key::NIGHT_END, settings.schedule.night_end);
+        self.save_schedule(&settings.schedule);
+    }
+
+    /// Writes the backlight schedule. Each key changes only if its
+    /// value changes.
+    pub fn save_schedule(&mut self, schedule: &Schedule) {
+        self.set_u8(key::DAY_LEVEL, schedule.day_level);
+        self.set_u8(key::NIGHT_LEVEL, schedule.night_level);
+        self.set_u16(key::NIGHT_START, schedule.night_start);
+        self.set_u16(key::NIGHT_END, schedule.night_end);
     }
 
     /// API key and friendly ID of the server.

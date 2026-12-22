@@ -3,11 +3,14 @@
 //! Sources: the API client of `trmnl-firmware` 1.8.20, the controllers
 //! of larapaper 0.48.0, and `docs/protocol.md` of marbre for the
 //! extensions: the header `Capabilities`, the GIF files, the fields
-//! `image_type`, `image_size` and `image_sha256`, and the headers of
-//! the device profile. `docs/trmnl-protocol.md` gives the messages.
+//! `image_type`, `image_size` and `image_sha256`, the headers of the
+//! device profile, and the backlight setting (header `Backlight` and
+//! field `backlight`). `docs/trmnl-protocol.md` gives the messages.
 
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
+
+use crate::night::{self, Schedule};
 
 /// Name of the device model in larapaper. Auto-Join selects the model
 /// with this name from the header `model-id`.
@@ -39,7 +42,7 @@ pub const SHA256_BYTES: usize = 32;
 
 /// Headers of the extensions of marbre.
 pub mod header {
-    /// The features of the firmware, for example `gif, ota`.
+    /// The features of the firmware, for example `gif, ota, backlight`.
     pub const CAPABILITIES: &str = "Capabilities";
     /// The largest PNG file that the firmware accepts, in bytes.
     pub const MAX_IMAGE_BYTES: &str = "Max-Image-Bytes";
@@ -57,6 +60,9 @@ pub mod header {
     /// The memory and the application partitions of the device. Only
     /// `/api/display` sends this header.
     pub const DEVICE_STATUS: &str = "Device-Status";
+    /// The backlight setting of the device. Only `/api/display` sends
+    /// this header.
+    pub const BACKLIGHT: &str = "Backlight";
 }
 
 /// Largest partition label in the header `Device-Status`. ESP-IDF also
@@ -135,7 +141,7 @@ fn is_header_version(version: &str) -> bool {
 
 /// Value of the header `Capabilities`. `None` if the firmware has no
 /// extension: then it does not send the header.
-pub fn capabilities(has_gif: bool, has_ota: bool) -> Option<String> {
+pub fn capabilities(has_gif: bool, has_ota: bool, has_backlight: bool) -> Option<String> {
     let mut names = Vec::new();
     if has_gif {
         names.push("gif");
@@ -143,7 +149,23 @@ pub fn capabilities(has_gif: bool, has_ota: bool) -> Option<String> {
     if has_ota {
         names.push("ota");
     }
+    if has_backlight {
+        names.push("backlight");
+    }
     (!names.is_empty()).then(|| names.join(", "))
+}
+
+/// Value of the header `Backlight`: the backlight setting of the
+/// device, for example
+/// `day_level=255; night_level=20; night_start=22:00; night_end=07:00`.
+pub fn backlight_value(schedule: &Schedule) -> String {
+    format!(
+        "day_level={}; night_level={}; night_start={}; night_end={}",
+        schedule.day_level,
+        schedule.night_level,
+        night::format_time(schedule.night_start),
+        night::format_time(schedule.night_end),
+    )
 }
 
 /// Response of `GET /api/setup`.
@@ -201,6 +223,11 @@ pub struct DisplayResponse {
     /// hexadecimal.
     #[serde(default, deserialize_with = "text_or_none")]
     pub firmware_sha256: Option<String>,
+    /// Extension of marbre: the backlight setting of the device page.
+    /// The field keeps the JSON value: a bad value does not refuse the
+    /// full response. `backlight()` checks it.
+    #[serde(default)]
+    pub backlight: Option<Value>,
 }
 
 /// Largest version text: `esp_app_desc_t` has 32 bytes with the NUL
@@ -298,12 +325,53 @@ impl DisplayResponse {
         }))
     }
 
+    /// The backlight setting of the response (extension `backlight`).
+    /// `Ok(None)` without the field `backlight`, or with `null`: the
+    /// device keeps its settings.
+    ///
+    /// The object must have the 4 values, with the rules of
+    /// `POST /config`: the levels are JSON integers from 0 to 255, the
+    /// times are texts `HH:MM`. If one value is missing or not correct,
+    /// the result is an error, and the device ignores all the object.
+    /// The device ignores the other fields of the object.
+    pub fn backlight(&self) -> Result<Option<Schedule>, String> {
+        let Some(value) = self.backlight.as_ref().filter(|value| !value.is_null()) else {
+            return Ok(None);
+        };
+        let object = value.as_object().ok_or("backlight is not a JSON object")?;
+        Ok(Some(Schedule {
+            day_level: backlight_level(object, "day_level")?,
+            night_level: backlight_level(object, "night_level")?,
+            night_start: backlight_time(object, "night_start")?,
+            night_end: backlight_time(object, "night_end")?,
+        }))
+    }
+
     /// The TRMNL firmware knows the status 202 (the device is not
     /// registered) and 500 (the device deletes its credentials).
     /// larapaper sends only 0.
     pub fn is_correct(&self) -> bool {
         self.status.unwrap_or(0) == 0
     }
+}
+
+/// A level of the field `backlight`: a JSON integer from 0 to 255.
+fn backlight_level(object: &Map<String, Value>, name: &str) -> Result<u8, String> {
+    object
+        .get(name)
+        .and_then(Value::as_u64)
+        .and_then(|level| u8::try_from(level).ok())
+        .ok_or_else(|| format!("backlight: {name} must be a number from 0 to 255"))
+}
+
+/// A time of the field `backlight`: a text `HH:MM`, in minutes after
+/// midnight.
+fn backlight_time(object: &Map<String, Value>, name: &str) -> Result<u16, String> {
+    object
+        .get(name)
+        .and_then(Value::as_str)
+        .and_then(night::parse_time)
+        .ok_or_else(|| format!("backlight: {name} must be a time HH:MM"))
 }
 
 pub fn parse_setup(body: &[u8]) -> Result<SetupResponse, String> {
@@ -568,10 +636,139 @@ mod tests {
 
     #[test]
     fn the_capabilities_list_the_extensions() {
-        assert_eq!(capabilities(true, true).as_deref(), Some("gif, ota"));
-        assert_eq!(capabilities(true, false).as_deref(), Some("gif"));
-        assert_eq!(capabilities(false, true).as_deref(), Some("ota"));
-        assert_eq!(capabilities(false, false), None);
+        assert_eq!(
+            capabilities(true, true, true).as_deref(),
+            Some("gif, ota, backlight")
+        );
+        assert_eq!(capabilities(true, true, false).as_deref(), Some("gif, ota"));
+        assert_eq!(capabilities(true, false, false).as_deref(), Some("gif"));
+        assert_eq!(capabilities(false, true, false).as_deref(), Some("ota"));
+        assert_eq!(
+            capabilities(false, false, true).as_deref(),
+            Some("backlight")
+        );
+        assert_eq!(capabilities(false, false, false), None);
+    }
+
+    #[test]
+    fn the_backlight_header_has_the_format_of_the_contract() {
+        // The example of the contract of task-zeks.29.
+        assert_eq!(
+            backlight_value(&Schedule::default()),
+            "day_level=255; night_level=20; night_start=22:00; night_end=07:00"
+        );
+        let schedule = Schedule {
+            day_level: 0,
+            night_level: 5,
+            night_start: 9 * 60 + 5,
+            night_end: 0,
+        };
+        assert_eq!(
+            backlight_value(&schedule),
+            "day_level=0; night_level=5; night_start=09:05; night_end=00:00"
+        );
+    }
+
+    #[test]
+    fn the_backlight_header_gives_values_that_post_config_accepts() {
+        let schedule = Schedule {
+            day_level: 180,
+            night_level: 0,
+            night_start: 23 * 60 + 30,
+            night_end: 6 * 60 + 45,
+        };
+        let pairs: Vec<(String, String)> = backlight_value(&schedule)
+            .split("; ")
+            .map(|field| {
+                let (name, value) = field.split_once('=').unwrap();
+                (name.to_owned(), value.to_owned())
+            })
+            .collect();
+        let settings = crate::settings::Settings::with_network("home", "secret-password");
+
+        let (next, _) = crate::settings::apply(&settings, &pairs, &[]).unwrap();
+
+        assert_eq!(next.schedule, schedule);
+    }
+
+    #[test]
+    fn parses_the_backlight_setting_of_marbre() {
+        let response = parse_display(
+            br#"{"status":0,"backlight":{"day_level":200,"night_level":0,
+                "night_start":"23:30","night_end":"06:45"}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            response.backlight(),
+            Ok(Some(Schedule {
+                day_level: 200,
+                night_level: 0,
+                night_start: 23 * 60 + 30,
+                night_end: 6 * 60 + 45,
+            }))
+        );
+    }
+
+    #[test]
+    fn the_backlight_setting_ignores_the_other_fields_of_the_object() {
+        // The example of the contract of task-zeks.29, with a field of a
+        // later version of marbre.
+        let response = parse_display(
+            br#"{"backlight":{"day_level":255,"night_level":20,"night_start":"22:00",
+                "night_end":"07:00","mode":"auto"}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(response.backlight(), Ok(Some(Schedule::default())));
+    }
+
+    #[test]
+    fn a_response_without_backlight_keeps_the_settings() {
+        let larapaper = parse_display(DISPLAY.as_bytes()).unwrap();
+        let gif = parse_display(GIF_DISPLAY.as_bytes()).unwrap();
+        let null = parse_display(br#"{"status":0,"backlight":null}"#).unwrap();
+
+        assert_eq!(larapaper.backlight(), Ok(None));
+        assert_eq!(gif.backlight(), Ok(None));
+        assert_eq!(null.backlight(), Ok(None));
+    }
+
+    #[test]
+    fn refuses_a_backlight_setting_that_is_not_correct() {
+        let objects = [
+            // Levels out of the limits, not integers, or texts.
+            r#"{"day_level":256,"night_level":20,"night_start":"22:00","night_end":"07:00"}"#,
+            r#"{"day_level":255,"night_level":-1,"night_start":"22:00","night_end":"07:00"}"#,
+            r#"{"day_level":255,"night_level":20.5,"night_start":"22:00","night_end":"07:00"}"#,
+            r#"{"day_level":255.0,"night_level":20,"night_start":"22:00","night_end":"07:00"}"#,
+            r#"{"day_level":"255","night_level":20,"night_start":"22:00","night_end":"07:00"}"#,
+            r#"{"day_level":null,"night_level":20,"night_start":"22:00","night_end":"07:00"}"#,
+            // Times that are not HH:MM.
+            r#"{"day_level":255,"night_level":20,"night_start":"7:00","night_end":"07:00"}"#,
+            r#"{"day_level":255,"night_level":20,"night_start":"22:00","night_end":"24:00"}"#,
+            r#"{"day_level":255,"night_level":20,"night_start":"22:60","night_end":"07:00"}"#,
+            r#"{"day_level":255,"night_level":20,"night_start":1320,"night_end":"07:00"}"#,
+            r#"{"day_level":255,"night_level":20,"night_start":"22:00:00","night_end":"07:00"}"#,
+            // A missing value.
+            r#"{"day_level":255,"night_level":20,"night_start":"22:00"}"#,
+            r#"{}"#,
+            // Not an object.
+            r#"[255,20,"22:00","07:00"]"#,
+            r#""day_level=255""#,
+            r#"true"#,
+        ];
+
+        for object in objects {
+            let body = format!(
+                r#"{{"status":0,"image_url":"https://a/b","filename":"f","backlight":{object}}}"#
+            );
+            let response = parse_display(body.as_bytes()).unwrap();
+
+            assert!(response.backlight().is_err(), "{object}");
+            // The rest of the response stays usable.
+            assert_eq!(response.image(), Some(("https://a/b", "f")), "{object}");
+        }
     }
 
     #[test]
