@@ -746,6 +746,7 @@ mod tests {
             r#"{"day_level":null,"night_level":20,"night_start":"22:00","night_end":"07:00"}"#,
             // Times that are not HH:MM.
             r#"{"day_level":255,"night_level":20,"night_start":"7:00","night_end":"07:00"}"#,
+            r#"{"day_level":255,"night_level":20,"night_start":"+7:00","night_end":"07:00"}"#,
             r#"{"day_level":255,"night_level":20,"night_start":"22:00","night_end":"24:00"}"#,
             r#"{"day_level":255,"night_level":20,"night_start":"22:60","night_end":"07:00"}"#,
             r#"{"day_level":255,"night_level":20,"night_start":1320,"night_end":"07:00"}"#,

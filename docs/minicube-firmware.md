@@ -225,7 +225,7 @@ On the device page of marbre, the user can set the backlight: the day level, the
 
 Without the field `backlight`, or with `null`, the backlight settings do not change. `POST /config` can then change them.
 
-With the field, marbre wins. If `POST /config` changes the backlight settings, the next response of marbre puts the values of marbre back. The values of marbre also replace the backlight values of a `/config` change that waits. The other values of this change stay.
+With the field, marbre wins. If `POST /config` changes the backlight settings, the device uses the new values until the next response of marbre. This response puts the values of marbre back.
 
 ### Setup access point
 

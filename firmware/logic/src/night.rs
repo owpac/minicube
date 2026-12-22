@@ -47,7 +47,9 @@ impl Schedule {
 /// Minutes after midnight of a time `HH:MM` (24 hours).
 pub fn parse_time(text: &str) -> Option<u16> {
     let (hours, minutes) = text.split_once(':')?;
-    if hours.len() != 2 || minutes.len() != 2 {
+    let is_two_digits =
+        |part: &str| part.len() == 2 && part.bytes().all(|byte| byte.is_ascii_digit());
+    if !is_two_digits(hours) || !is_two_digits(minutes) {
         return None;
     }
     let hours: u16 = hours.parse().ok()?;
@@ -112,6 +114,11 @@ mod tests {
         assert_eq!(parse_time("24:00"), None);
         assert_eq!(parse_time("7:05"), None);
         assert_eq!(parse_time("07:60"), None);
+        // `u16::from_str` accepts a sign: the 2 characters must be
+        // digits.
+        assert_eq!(parse_time("+7:00"), None);
+        assert_eq!(parse_time("07:+5"), None);
+        assert_eq!(parse_time(" 7:00"), None);
         assert_eq!(format_time(425), "07:05");
     }
 }

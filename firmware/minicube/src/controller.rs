@@ -1318,13 +1318,23 @@ impl Controller {
 
     /// Applies the backlight setting of the server (extension
     /// `backlight`). The server sends it in each response: if it does
-    /// not change, the method does nothing. Else the store writes the
-    /// changed keys, and the backlight gets the new level at once.
+    /// not change, the method does not write the NVS. Else the store
+    /// writes the changed keys, and the backlight gets the new level at
+    /// once.
     ///
-    /// The setting of the server wins: it also replaces the schedule of
-    /// a `/config` change that waits. The other settings of this change
-    /// stay.
+    /// The setting of the server wins. It also replaces the schedule of
+    /// the shared settings and of a `/config` change that waits: their
+    /// schedule can be a copy from before this response. The other
+    /// settings of this change stay. A `/config` request during the
+    /// request of the client comes after this method: its schedule
+    /// applies until the next response.
     fn apply_server_backlight(&mut self, schedule: Schedule) {
+        if let Some(settings) = state::lock(&self.shared).settings.as_mut() {
+            settings.schedule = schedule;
+        }
+        if let Some((settings, _)) = self.pending_settings.as_mut() {
+            settings.schedule = schedule;
+        }
         if schedule == self.settings.schedule {
             return;
         }
@@ -1332,12 +1342,6 @@ impl Controller {
         info!("Backlight schedule of the server: {text}");
         self.settings.schedule = schedule;
         self.store.save_schedule(&schedule);
-        if let Some(settings) = state::lock(&self.shared).settings.as_mut() {
-            settings.schedule = schedule;
-        }
-        if let Some((settings, _)) = self.pending_settings.as_mut() {
-            settings.schedule = schedule;
-        }
         self.settings_result = Some(format!("backlight schedule of the server: {text}"));
         let minute = clock::local_time().map(|time| time.minutes());
         self.set_backlight_level(minute);
@@ -1404,6 +1408,11 @@ impl Controller {
         // The changes come from the applied settings: the settings of
         // the endpoint can contain a change that did not apply yet.
         let changes = settings::changes(&self.settings, &next);
+        // The backlight setting of the server can replace the only
+        // change of the endpoint. Then the last result stays.
+        if !changes.any() {
+            return;
+        }
         let mut results = Vec::new();
         if changes.wifi {
             let credentials = Credentials {
