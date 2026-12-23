@@ -1,6 +1,6 @@
 # minicube firmware
 
-The minicube firmware (`firmware/minicube/`) is the permanent firmware of the Cube-Max. `VERSION` at the root of the repository gives its last release. It is a TRMNL client of a marbre server, with the extensions of marbre: GIF files and firmware updates ([trmnl-protocol.md](trmnl-protocol.md)). It also works with larapaper, with PNG images only (path A, see [performance.md](performance.md)). It also has internal screens: the clock now, and the Monitor screen (AIDA64) in a later task.
+The minicube firmware (`firmware/minicube/`) is the permanent firmware of the Cube-Max. `VERSION` at the root of the repository gives its last release. It is a TRMNL client of a marbre server, with the extensions of marbre: GIF files, firmware updates and the backlight setting ([trmnl-protocol.md](trmnl-protocol.md)). It also works with larapaper, with PNG images only (path A, see [performance.md](performance.md)). It also has internal screens: the clock now, and the Monitor screen (AIDA64) in a later task.
 
 The image of the firmware is general: it has no Wi-Fi network and no server. The device keeps these settings in its NVS (see [Configuration of a new device](#configuration-of-a-new-device)).
 
@@ -79,11 +79,12 @@ The client uses the TRMNL BYOS protocol, with the extensions of marbre, over HTT
 
 1. If the client has no API key, it sends `GET /api/setup` with the headers `ID` (MAC address) and `model-id: minicube`. It keeps the API key and the friendly ID in the NVS.
 2. It sends `GET /api/display`, with the headers `ID`, `Access-Token`, `FW-Version`, `Model`, `Width`, `Height`, `RSSI`, `Refresh-Rate`, `Update-Source`, `Reset-Reason`, and the [headers of the extensions](#headers-of-the-extensions).
-3. If the response gives a firmware update, the client installs it (see [Updates from the server](#updates-from-the-server)).
-4. If `filename` changes and the server screen is visible:
+3. If the response gives a backlight setting, the firmware applies it (see [Backlight setting of marbre](#backlight-setting-of-marbre)).
+4. If the response gives a firmware update, the client installs it (see [Updates from the server](#updates-from-the-server)).
+5. If `filename` changes and the server screen is visible:
    - A PNG image (no `image_type`, or another type than `image/gif`): the client downloads it and decodes it during the download. The decoder sends strips of 16 rows to the display. The file never stays in RAM.
    - A GIF file (`image_type: image/gif`): the client downloads it into the cache, then the player shows it (see [GIF files](#gif-files)).
-5. It waits `refresh_rate` seconds (15 s to 3600 s), then it starts again.
+6. It waits `refresh_rate` seconds (15 s to 3600 s), then it starts again.
 
 The client sends `POST /api/log` on the open connection after a correct `/api/display`. The log entries are the errors since the last request, and the speed of the first loop of each GIF file, with the free heap and the largest free block. The device keeps up to 8 entries in RAM, not in the NVS.
 
@@ -91,7 +92,7 @@ The client sends `POST /api/log` on the open connection after a correct `/api/di
 
 | Header | Value |
 |--------|-------|
-| `Capabilities` | `gif` if the GIF cache works, `ota` if the application is valid. Without capability, the client does not send the header. |
+| `Capabilities` | `gif` if the GIF cache works, `ota` if the application is valid, and `backlight` always. |
 | `Max-Image-Bytes` | 262144: the largest PNG file. |
 | `Max-Animation-Bytes` | The largest GIF file of the cache: (size of LittleFS - 256 KiB - 128 KiB) / 2, thus 1 736 704 on the Cube-Max. Only if the cache works. |
 | `Max-Firmware-Bytes` | The size of the other application partition: 2 228 224 on the Cube-Max. |
@@ -99,8 +100,9 @@ The client sends `POST /api/log` on the open connection after a correct `/api/di
 | `Model-Name` | `Minicube`: the name of the model in the UI of marbre. |
 | `Color-Mode` | `rgb`: the screen shows colors. |
 | `Device-Status` | The state of the device: `uptime=<seconds>; heap=<bytes>; max_alloc=<bytes>; partition=<label>; other_version=<version>; rejected_version=<version>`. Only with `/api/display`. |
+| `Backlight` | The backlight settings of the device: `day_level=<0 to 255>; night_level=<0 to 255>; night_start=<HH:MM>; night_end=<HH:MM>`. Only with `/api/display`. See [Backlight setting of marbre](#backlight-setting-of-marbre). |
 
-The firmware sends these headers with `/api/setup` and `/api/display`, but it sends `Device-Status` only with `/api/display`. The 3 limits are exact limits of the firmware: above them, the firmware refuses the file. The speed of a GIF file depends on its content, thus the firmware measures it. marbre uses these headers to adapt the model of the device and its GIF files.
+The firmware sends these headers with `/api/setup` and `/api/display`, but it sends `Device-Status` and `Backlight` only with `/api/display`. The 3 limits are exact limits of the firmware: above them, the firmware refuses the file. The speed of a GIF file depends on its content, thus the firmware measures it. marbre uses these headers to adapt the model of the device and its GIF files.
 
 If marbre has no model `minicube`, it makes the model from `Width`, `Height`, `Model-Name` and `Color-Mode`. The device page of marbre shows `Device-Status`. The section "Device profile" of `docs/protocol.md` of marbre gives the rules.
 
@@ -128,6 +130,7 @@ The firmware does not send a text field with an incorrect value. A correct parti
 | The image is not a PNG of 240 x 240 pixels, or the PNG is not correct. A GIF file without a correct `image_sha256`, larger than `Max-Animation-Bytes`, or that the player refuses. | The client does not download this `filename` again, and removes the GIF file from the cache. The server screen shows a message. For example, larapaper sends `setup-logo.bmp` (800 x 480) without a playlist. |
 | `update_firmware` without a correct `firmware_url`, `firmware_version` or `firmware_sha256` | The client ignores the update, and `GET /` shows the error. |
 | `reset_firmware` | The client ignores it, and `GET /` shows it. |
+| `backlight` without the 4 values, or with a value that is not correct | The firmware ignores all the object, and keeps its backlight settings. `GET /` shows the error. |
 
 Each `/api/display` request can advance the playlist of the server. Thus the client sends at most one request each 5 s. marbre and larapaper accept 60 requests in 1 minute.
 
@@ -195,6 +198,34 @@ curl -X POST --data 'confirm=yes&night_start=23:00&night_level=10' http://<addre
 - A change of the Wi-Fi network takes up to 30 s. If the new network does not connect, the previous network stays.
 - A change of `server_url` deletes the API key: the next cycle sends `/api/setup`.
 - No change of the settings restarts the device. Before the validation, a restart starts the previous firmware.
+
+marbre can also change the backlight settings: see [Backlight setting of marbre](#backlight-setting-of-marbre).
+
+### Backlight setting of marbre
+
+On the device page of marbre, the user can set the backlight: the day level, the night level and the night period. `docs/protocol.md` of marbre gives the contract.
+
+1. The firmware sends the capability `backlight`, and its current backlight settings in the header `Backlight` of `/api/display`:
+
+   ```text
+   Backlight: day_level=255; night_level=20; night_start=22:00; night_end=07:00
+   ```
+
+   The header gives the applied settings. A `/config` change that waits for its 2 s is not in the header.
+2. If the user saved a backlight setting in marbre, the response of `/api/display` has the field `backlight`:
+
+   ```json
+   "backlight": {"day_level": 255, "night_level": 20, "night_start": "22:00", "night_end": "07:00"}
+   ```
+
+3. The firmware checks the full object with the rules of `POST /config`. The 2 levels are JSON integers from 0 to 255. The 2 times are texts `HH:MM`. A level in a text (`"20"`) is not correct. The firmware ignores the other fields of the object.
+4. If a value is missing or not correct, the firmware ignores all the object. The settings do not change, and `GET /` shows the error, line "Ignored server fields".
+5. If the values of the object are the current values, the firmware does nothing.
+6. If a value changes, the firmware writes only the changed keys to the NVS. Then it applies the new level at once. `GET /` shows the new values, line "Last settings change".
+
+Without the field `backlight`, or with `null`, the backlight settings do not change. `POST /config` can then change them.
+
+With the field, marbre wins. If `POST /config` changes the backlight settings, the device uses the new values until the next response of marbre. This response puts the values of marbre back.
 
 ### Setup access point
 

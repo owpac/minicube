@@ -25,6 +25,7 @@ use minicube_device::ota::{self, Checks};
 use minicube_device::png::{self, Decoder};
 use minicube_logic::cache as cache_rules;
 use minicube_logic::cycle::{Health, needs_download};
+use minicube_logic::night::Schedule;
 use minicube_logic::trmnl::{self, DisplayResponse, FirmwareUpdate, ImageKind, LogEntry};
 
 use crate::cache::Cache;
@@ -125,6 +126,8 @@ pub struct Context<'a> {
     /// Value of the header `Device-Status`. Only `/api/display` sends
     /// it.
     pub device_status: Option<&'a str>,
+    /// Value of the header `Backlight`. Only `/api/display` sends it.
+    pub backlight: Option<&'a str>,
 }
 
 /// Heap minimums of the last steps, for the report.
@@ -154,6 +157,8 @@ pub struct Client {
     pub ignored: Vec<String>,
     /// Firmware update of the last response (extension `ota`).
     pub update: Option<FirmwareUpdate>,
+    /// Backlight setting of the last response (extension `backlight`).
+    pub backlight: Option<Schedule>,
     /// Size and time of the last GIF download, for the report.
     pub last_download: Option<String>,
     image_timeout: Duration,
@@ -196,6 +201,7 @@ impl Client {
             refused: None,
             ignored: Vec::new(),
             update: None,
+            backlight: None,
             last_download: None,
             image_timeout: Duration::from_secs(trmnl::DEFAULT_IMAGE_TIMEOUT_SECONDS),
             refresh_seconds: trmnl::DEFAULT_REFRESH_SECONDS,
@@ -345,6 +351,9 @@ impl Client {
         );
         if let Some(status) = context.device_status {
             headers.push((trmnl::header::DEVICE_STATUS, status));
+        }
+        if let Some(backlight) = context.backlight {
+            headers.push((trmnl::header::BACKLIGHT, backlight));
         }
         let connection = self.connect()?;
         let (status, body) = request(connection, Method::Get, &url, &headers, None)?;
@@ -903,6 +912,15 @@ impl Client {
             Ok(update) => self.update = update,
             Err(text) => {
                 self.update = None;
+                ignored.push(text);
+            }
+        }
+        // An object that is not correct changes no setting: the device
+        // ignores all the object.
+        match response.backlight() {
+            Ok(backlight) => self.backlight = backlight,
+            Err(text) => {
+                self.backlight = None;
                 ignored.push(text);
             }
         }

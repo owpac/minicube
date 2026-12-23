@@ -1,6 +1,6 @@
 # TRMNL protocol
 
-minicube gets its images from a server with the TRMNL BYOS protocol ("bring your own server"). The protocol comes from the TRMNL e-paper devices. minicube also uses extensions of the protocol: GIF files, firmware updates and a device profile. The server marbre gives these extensions. A server with only the base protocol, for example larapaper, gives PNG images only.
+minicube gets its images from a server with the TRMNL BYOS protocol ("bring your own server"). The protocol comes from the TRMNL e-paper devices. minicube also uses extensions of the protocol: GIF files, firmware updates, a device profile and the backlight setting. The server marbre gives these extensions. A server with only the base protocol, for example larapaper, gives PNG images only.
 
 This file gives the messages that minicube sends and reads. [minicube-firmware.md](minicube-firmware.md#trmnl-client) gives the behavior of the client: the cycle, the errors, the cache and the updates.
 
@@ -23,7 +23,7 @@ The device sends this request when it has no API key.
 | `ID` | The MAC address of the device. |
 | `model-id` | `minicube`. A server can select the model of the device with this value when it creates the device. |
 
-The device also sends the headers of the [extensions](#headers-of-the-extensions), except `Device-Status`.
+The device also sends the headers of the [extensions](#headers-of-the-extensions), except `Device-Status` and `Backlight`.
 
 ```json
 {"status": 200, "api_key": "<key>", "friendly_id": "<6 characters>",
@@ -76,6 +76,7 @@ The extensions add these fields:
 | `image_size` | The size of the image, in bytes. |
 | `image_sha256` | The SHA-256 of the image, in hexadecimal. A GIF file needs it: it is the key of the cache and the check of the download. |
 | `firmware_version`, `firmware_size`, `firmware_sha256` | The version, the size and the SHA-256 of a firmware update. |
+| `backlight` | The backlight setting of the device page of marbre. See [Backlight setting](#backlight-setting). |
 
 HTTP 404 with a JSON body that has `message`: the server does not know the API key. The device keeps its API key, and the next cycle sends `/api/setup` first.
 
@@ -115,11 +116,25 @@ The firmware update is an extension. The device asks for it with the capability 
 - Without a correct `firmware_url`, `firmware_version` or `firmware_sha256`, the device ignores the update. Thus a server with only the base protocol cannot update minicube.
 - [minicube-firmware.md](minicube-firmware.md#updates-from-the-server) gives the steps of the update and the validation of the new version.
 
+## Backlight setting
+
+The backlight setting is an extension. The device asks for it with the capability `backlight`, and sends its current settings in the header `Backlight`. If the user saved a backlight setting in marbre, `/api/display` gives:
+
+```json
+{"backlight": {"day_level": 255, "night_level": 20,
+ "night_start": "22:00", "night_end": "07:00"}}
+```
+
+- The levels are integers from 0 to 255. The times have the format `HH:MM`, in the time zone of the device.
+- If a value is missing or not correct, the device ignores all the object.
+- Without the field, the device keeps its settings.
+- [minicube-firmware.md](minicube-firmware.md#backlight-setting-of-marbre) gives the rules.
+
 ## Headers of the extensions
 
 | Header | Value |
 |--------|-------|
-| `Capabilities` | The extensions of the device: `gif` and `ota`. |
+| `Capabilities` | The extensions of the device: `gif`, `ota` and `backlight`. |
 | `Max-Image-Bytes` | The largest PNG file, in bytes. |
 | `Max-Animation-Bytes` | The largest GIF file, in bytes. |
 | `Max-Firmware-Bytes` | The largest firmware image, in bytes. |
@@ -127,5 +142,6 @@ The firmware update is an extension. The device asks for it with the capability 
 | `Model-Name` | `Minicube`: the name of the model. |
 | `Color-Mode` | `rgb`: the screen shows colors. |
 | `Device-Status` | The memory and the application partitions of the device. Only with `/api/display`. |
+| `Backlight` | The backlight settings of the device. Only with `/api/display`. |
 
 [minicube-firmware.md](minicube-firmware.md#headers-of-the-extensions) gives the values and the format of each header.

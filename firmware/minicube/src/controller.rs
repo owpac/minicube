@@ -20,6 +20,7 @@ use minicube_logic::boot as boot_rules;
 use minicube_logic::button::Event;
 use minicube_logic::cycle::{MIN_REQUEST_GAP_SECONDS, SETUP_RETRY_SECONDS};
 use minicube_logic::firmware;
+use minicube_logic::night::Schedule;
 use minicube_logic::settings::{self, Settings};
 use minicube_logic::trmnl::{self, DeviceStatus, FirmwareUpdate, ImageKind, header};
 
@@ -408,6 +409,7 @@ fn context<'a>(
     update_source: &'static str,
     extensions: &'a [(&'static str, String)],
     device_status: Option<&'a str>,
+    backlight: Option<&'a str>,
 ) -> Context<'a> {
     Context {
         server_url: &settings.server_url,
@@ -418,6 +420,7 @@ fn context<'a>(
         version: APP.version,
         extensions,
         device_status,
+        backlight,
     }
 }
 
@@ -621,6 +624,7 @@ impl Controller {
             self.update_source,
             &[],
             None,
+            None,
         );
         self.client
             .log(level, text, &context, clock::unix_time().unwrap_or(0));
@@ -628,10 +632,13 @@ impl Controller {
 
     /// The capabilities of the firmware for the header `Capabilities`.
     /// ESP-IDF refuses an OTA update while the application is "pending
-    /// verify": the firmware announces `ota` only when it is valid.
+    /// verify": the firmware announces `ota` only when it is valid. The
+    /// firmware always applies the backlight setting of the server
+    /// (`backlight`): it keeps the setting in the NVS, also if the
+    /// backlight driver has an error.
     fn capabilities(&self) -> Option<String> {
         let has_gif = self.cache.as_ref().is_some_and(Cache::is_usable);
-        trmnl::capabilities(has_gif, self.validation.is_valid)
+        trmnl::capabilities(has_gif, self.validation.is_valid, true)
     }
 
     /// Headers of the extensions of marbre for `/api/setup` and
@@ -723,6 +730,9 @@ impl Controller {
         }
         let extensions = self.extensions();
         let device_status = self.device_status();
+        // The applied settings, not the settings of a `/config` change
+        // that waits.
+        let backlight = trmnl::backlight_value(&self.settings.schedule);
         let context = context(
             &self.settings,
             &self.network,
@@ -730,6 +740,7 @@ impl Controller {
             self.update_source,
             &extensions,
             Some(device_status.as_str()),
+            Some(backlight.as_str()),
         );
         let result = self.client.display(&context);
         self.update_source = "timer";
@@ -742,6 +753,11 @@ impl Controller {
                 self.last_error = None;
                 self.next_display = now + Duration::from_secs(self.client.refresh_seconds);
                 self.last_request_text = Some(format!("{outcome:?}"));
+                // Before the firmware update: the update can restart the
+                // device.
+                if let Some(schedule) = self.client.backlight.take() {
+                    self.apply_server_backlight(schedule);
+                }
                 if let Some(update) = self.client.update.take()
                     && self.should_update(&update)
                 {
@@ -1278,12 +1294,7 @@ impl Controller {
             return;
         }
         self.last_minute = Some(minute);
-        let level = self.settings.schedule.level(minute);
-        if let Some(backlight) = &mut self.backlight
-            && let Err(cause) = backlight.set_level(level)
-        {
-            self.backlight_error = Some(format!("{cause:#}"));
-        }
+        self.set_backlight_level(minute);
         if self.visible == Some(ScreenKind::Clock) {
             let view = self.clock_view();
             if let Some(screen) = &mut self.screen
@@ -1292,6 +1303,48 @@ impl Controller {
                 self.display_error = Some(format!("{cause:#}"));
             }
         }
+    }
+
+    /// Sets the backlight level of the schedule for a time (minutes
+    /// after midnight, `None` without the NTP time).
+    fn set_backlight_level(&mut self, minute: Option<u16>) {
+        let level = self.settings.schedule.level(minute);
+        if let Some(backlight) = &mut self.backlight
+            && let Err(cause) = backlight.set_level(level)
+        {
+            self.backlight_error = Some(format!("{cause:#}"));
+        }
+    }
+
+    /// Applies the backlight setting of the server (extension
+    /// `backlight`). The server sends it in each response: if it does
+    /// not change, the method does not write the NVS. Else the store
+    /// writes the changed keys, and the backlight gets the new level at
+    /// once.
+    ///
+    /// The setting of the server wins. It also replaces the schedule of
+    /// the shared settings and of a `/config` change that waits: their
+    /// schedule can be a copy from before this response. The other
+    /// settings of this change stay. A `/config` request during the
+    /// request of the client comes after this method: its schedule
+    /// applies until the next response.
+    fn apply_server_backlight(&mut self, schedule: Schedule) {
+        if let Some(settings) = state::lock(&self.shared).settings.as_mut() {
+            settings.schedule = schedule;
+        }
+        if let Some((settings, _)) = self.pending_settings.as_mut() {
+            settings.schedule = schedule;
+        }
+        if schedule == self.settings.schedule {
+            return;
+        }
+        let text = trmnl::backlight_value(&schedule);
+        info!("Backlight schedule of the server: {text}");
+        self.settings.schedule = schedule;
+        self.store.save_schedule(&schedule);
+        self.settings_result = Some(format!("backlight schedule of the server: {text}"));
+        let minute = clock::local_time().map(|time| time.minutes());
+        self.set_backlight_level(minute);
     }
 
     fn tick_network(&mut self) {
@@ -1355,6 +1408,11 @@ impl Controller {
         // The changes come from the applied settings: the settings of
         // the endpoint can contain a change that did not apply yet.
         let changes = settings::changes(&self.settings, &next);
+        // The backlight setting of the server can replace the only
+        // change of the endpoint. Then the last result stays.
+        if !changes.any() {
+            return;
+        }
         let mut results = Vec::new();
         if changes.wifi {
             let credentials = Credentials {
