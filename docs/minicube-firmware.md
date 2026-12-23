@@ -88,7 +88,7 @@ The client uses the TRMNL BYOS protocol, with the extensions of marbre, over HTT
 
 The client sends `POST /api/log` on the open connection after a correct `/api/display`. The log entries are the errors since the last request, and the speed of the first loop of each GIF file, with the free heap and the largest free block. The device keeps up to 8 entries in RAM, not in the NVS.
 
-Each message ends with the uptime of the device: `(uptime <seconds> s)`. This value is the `uptime` of `Device-Status`. The message of a network error also gives the details of the error (see [Network errors in the log](#network-errors-in-the-log)).
+Each message ends with the uptime of the device and the number of Wi-Fi disconnections since the start: `(uptime <seconds> s, Wi-Fi disconnections <n>)`. The uptime is the `uptime` of `Device-Status`. The count is the number of lost connections of the station. It does not include the failed connection attempts and the stops that the firmware asks, for example a change of network. The message of a network error also gives the details of the error (see [Network errors in the log](#network-errors-in-the-log)).
 
 ### Headers of the extensions
 
@@ -141,7 +141,7 @@ Each `/api/display` request can advance the playlist of the server. Thus the cli
 An error of the HTTP client gives only a general code, for example `ESP_ERR_HTTP_CONNECT`. This code covers a DNS error, a refused connection, a time limit and a TLS error. After the error, ESP-IDF keeps the details of the transport. The client reads them before it closes the connection, and adds them to the message:
 
 ```text
-Get https://<server>/api/display: ESP_ERR_HTTP_CONNECT after 15004 ms, esp-tls 0x8006 ESP_ERR_ESP_TLS_CONNECTION_TIMEOUT (uptime 33 s)
+Get https://<server>/api/display: ESP_ERR_HTTP_CONNECT after 15004 ms, esp-tls 0x8006 ESP_ERR_ESP_TLS_CONNECTION_TIMEOUT (uptime 33 s, Wi-Fi disconnections 0)
 ```
 
 The message has these parts, in this order. A detail with the value 0 is not in the message.
@@ -153,7 +153,7 @@ The message has these parts, in this order. A detail with the value 0 is not in 
 | `mbedtls -0x<code>` | The error of mbedTLS, after a TLS error. For example, `-0x7280` is `MBEDTLS_ERR_SSL_CONN_EOF`: the server closed the connection. |
 | `certificate flags 0x<flags>` | The flags of the certificate check of mbedTLS. |
 | `errno <n> <name>` | The error of the socket. The numbers are the numbers of newlib, not of Linux: for example, `ETIMEDOUT` is 116. |
-| `(uptime <n> s)` | The uptime of the device. Each entry of `/api/log` has it. |
+| `(uptime <n> s, Wi-Fi disconnections <n>)` | The uptime of the device, and the number of lost connections of the station since the start. Each entry of `/api/log` has them. |
 
 | esp-tls error | Step with the error |
 |---------------|---------------------|

@@ -615,10 +615,15 @@ impl Controller {
         self.log("error", text);
     }
 
-    /// Adds an entry for `/api/log`. The message ends with the uptime,
-    /// the value of `Device-Status`.
+    /// Adds an entry for `/api/log`. The message ends with the uptime
+    /// (the value of `Device-Status`) and the number of Wi-Fi
+    /// disconnections since the start.
     fn log(&mut self, level: &'static str, text: String) {
-        let text = trmnl::log_message(&text, self.uptime().as_secs());
+        let text = trmnl::log_message(
+            &text,
+            self.uptime().as_secs(),
+            self.network.disconnections(),
+        );
         let context = context(
             &self.settings,
             &self.network,
