@@ -2,6 +2,27 @@
 
 The changes of each release of minicube. The workflow release-pr writes this file.
 
+## [v2026.12.2](https://github.com/owpac/minicube/releases/tag/2026.12.2)
+
+### Features
+
+- **minicube:** apply the backlight setting of marbre ([#14](https://github.com/owpac/minicube/pull/14))
+
+### Bug fixes
+
+- read the candidate artifact of owpac/actions, and run the CI in each pull request ([#4](https://github.com/owpac/minicube/pull/4))
+
+### Build and CI
+
+- **deps:** bump the actions group across 2 directories with 2 updates ([#2](https://github.com/owpac/minicube/pull/2))
+- examine the dependencies each week, with a group for owpac ([#6](https://github.com/owpac/minicube/pull/6))
+- **deps:** bump the owpac group across 1 directory with 3 updates ([#7](https://github.com/owpac/minicube/pull/7))
+- **deps:** bump the actions group across 2 directories with 1 update ([#8](https://github.com/owpac/minicube/pull/8))
+- **release:** push the tag with a token of the App ([#9](https://github.com/owpac/minicube/pull/9))
+- **deps:** bump the owpac group across 1 directory with 3 updates ([#10](https://github.com/owpac/minicube/pull/10))
+- **deps:** bump esptool from 5.6.0 to 5.7.0 in /tools in the uv group ([#12](https://github.com/owpac/minicube/pull/12))
+- **deps:** bump the actions group across 2 directories with 2 updates ([#13](https://github.com/owpac/minicube/pull/13))
+
 ## [v2026.12.1](https://github.com/owpac/minicube/releases/tag/2026.12.1)
 
 ### Features
