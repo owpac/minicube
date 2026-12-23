@@ -159,7 +159,7 @@ The message has these parts, in this order. A detail with the value 0 is not in 
 |---------------|---------------------|
 | `ESP_ERR_ESP_TLS_CANNOT_RESOLVE_HOSTNAME` | DNS: the device did not get the address of the server. The errno can come from an earlier call. |
 | `ESP_ERR_ESP_TLS_FAILED_CONNECT_TO_HOST` | TCP: the server or the network refused the connection. The errno can give the cause, for example `ECONNREFUSED` or `EHOSTUNREACH`. |
-| `ESP_ERR_ESP_TLS_CONNECTION_TIMEOUT` | TCP or TLS: no answer before the time limit. The server did not answer the TCP connection request, or it stopped during the TLS handshake. The log of the proxy tells which step. |
+| `ESP_ERR_ESP_TLS_CONNECTION_TIMEOUT` | TCP or TLS: no answer before the time limit. The server did not answer the TCP connection request, or it stopped during the TLS handshake. The access log of the proxy does not show this error. |
 | `ESP_ERR_MBEDTLS_SSL_HANDSHAKE_FAILED` | TLS: the handshake did not complete. The code of mbedTLS gives the cause. |
 | `ESP_ERR_MBEDTLS_SSL_SETUP_FAILED` | TLS: mbedTLS did not start the connection, for example without sufficient RAM (`-0x7F00`). |
 
