@@ -10,8 +10,9 @@
 //! (`animation.rs`).
 
 use std::collections::VecDeque;
+use std::ffi::CStr;
 use std::io::{self, Cursor, Read};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use embedded_graphics::pixelcolor::{Rgb565, RgbColor};
@@ -26,6 +27,7 @@ use minicube_device::png::{self, Decoder};
 use minicube_logic::cache as cache_rules;
 use minicube_logic::cycle::{Health, needs_download};
 use minicube_logic::night::Schedule;
+use minicube_logic::transport::{self, TransportError};
 use minicube_logic::trmnl::{self, DisplayResponse, FirmwareUpdate, ImageKind, LogEntry};
 
 use crate::cache::Cache;
@@ -642,7 +644,7 @@ impl Client {
         };
         let label = ota::install_checked(length, checks, |buffer| {
             feed_watchdog();
-            Ok(connection.read(buffer)?)
+            with_details(connection, |connection| connection.read(buffer))
         })?;
         Ok((label, origin))
     }
@@ -698,7 +700,7 @@ impl Client {
             return Ok(());
         }
         let monitor = HeapMonitor::start();
-        let start = std::time::Instant::now();
+        let start = Instant::now();
         let mut largest_block = Heap::internal().largest_block;
         let result = self.fetch_steps(cache, image, &key, sha256, keep, &mut largest_block);
         if let Ok((bytes, has_length)) = &result {
@@ -768,9 +770,8 @@ impl Client {
         };
         loop {
             feed_watchdog();
-            let count = connection
-                .read(&mut buffer)
-                .map_err(|error| ImageError::Network(anyhow!("GIF download: {error}")))?;
+            let count = with_details(connection, |connection| connection.read(&mut buffer))
+                .map_err(|error| ImageError::Network(error.context("GIF download")))?;
             if count == 0 {
                 break;
             }
@@ -846,13 +847,13 @@ impl Client {
             }
         };
         feed_watchdog();
-        connection
-            .initiate_request(Method::Get, url, &[])
-            .with_context(|| format!("GET {}", url))
-            .map_err(OpenError::Transport)?;
+        with_details(connection, |connection| {
+            connection.initiate_request(Method::Get, url, &[])
+        })
+        .with_context(|| format!("GET {}", url))
+        .map_err(OpenError::Transport)?;
         feed_watchdog();
-        connection
-            .initiate_response()
+        with_details(connection, EspHttpConnection::initiate_response)
             .with_context(|| format!("GET {}: no response", url))
             .map_err(OpenError::Transport)?;
         let status = connection.status();
@@ -945,6 +946,74 @@ fn ensure_tls_memory() -> Result<()> {
         .context("not sufficient RAM for a TLS connection")
 }
 
+/// Reads and clears the details of the last transport error of a
+/// connection: the error of esp-tls, the error of mbedTLS, the flags of
+/// the certificate check and the errno of the socket. Read them before
+/// the connection closes.
+fn take_transport_error(connection: &EspHttpConnection) -> TransportError {
+    let handle = connection.handle();
+    let mut mbedtls_error = 0;
+    let mut certificate_flags = 0;
+    // SAFETY: the handle comes from the open connection, and the 2
+    // pointers are valid.
+    let result = unsafe {
+        sys::esp_http_client_get_and_clear_last_tls_error(
+            handle,
+            &mut mbedtls_error,
+            &mut certificate_flags,
+        )
+    };
+    // SAFETY: the handle comes from the open connection.
+    let errno = unsafe { sys::esp_http_client_get_errno(handle) };
+    // Before the first connection, the client has no transport: the
+    // function gives ESP_ERR_INVALID_STATE, not an error of esp-tls.
+    let tls_error = if result > 0 && result != sys::ESP_ERR_INVALID_STATE {
+        result
+    } else {
+        0
+    };
+    TransportError {
+        tls_error,
+        tls_error_name: error_name(tls_error),
+        mbedtls_error,
+        certificate_flags: certificate_flags.cast_unsigned(),
+        errno,
+    }
+}
+
+/// Runs a call of the HTTP client. If the call gives an error, the
+/// error also gives the time of the call and the details of the
+/// transport.
+fn with_details<T, E: std::fmt::Display>(
+    connection: &mut EspHttpConnection,
+    call: impl FnOnce(&mut EspHttpConnection) -> Result<T, E>,
+) -> Result<T> {
+    // The details of an earlier call do not go into the error of this
+    // call.
+    take_transport_error(connection);
+    let start = Instant::now();
+    call(connection).map_err(|error| {
+        let details = take_transport_error(connection);
+        anyhow!(transport::error_text(
+            &error.to_string(),
+            start.elapsed(),
+            &details
+        ))
+    })
+}
+
+/// Name of an `esp_err_t`, for example `ESP_ERR_ESP_TLS_CONNECTION_TIMEOUT`.
+/// Empty for 0.
+fn error_name(code: sys::esp_err_t) -> &'static str {
+    if code == 0 {
+        return "";
+    }
+    // SAFETY: the function gives a static string that ends with NUL,
+    // also for an unknown code.
+    let name = unsafe { CStr::from_ptr(sys::esp_err_to_name(code)) };
+    name.to_str().unwrap_or("?")
+}
+
 fn new_connection(timeout: Duration) -> Result<EspHttpConnection> {
     Ok(EspHttpConnection::new(&Configuration {
         buffer_size: Some(RECEIVE_BUFFER_SIZE),
@@ -965,25 +1034,27 @@ fn request(
     body: Option<&[u8]>,
 ) -> Result<(u16, Vec<u8>)> {
     feed_watchdog();
-    connection
-        .initiate_request(method, url, headers)
-        .with_context(|| format!("{method:?} {url}"))?;
+    with_details(connection, |connection| {
+        connection.initiate_request(method, url, headers)
+    })
+    .with_context(|| format!("{method:?} {url}"))?;
     if let Some(body) = body {
         let mut written = 0;
         while written < body.len() {
-            written += connection.write(&body[written..])?;
+            written += with_details(connection, |connection| connection.write(&body[written..]))
+                .with_context(|| format!("{method:?} {url}: request body"))?;
         }
     }
     feed_watchdog();
-    connection
-        .initiate_response()
+    with_details(connection, EspHttpConnection::initiate_response)
         .with_context(|| format!("{method:?} {url}: no response"))?;
     let status = connection.status();
     let mut data = Vec::new();
     let mut buffer = [0u8; 512];
     loop {
         feed_watchdog();
-        let count = connection.read(&mut buffer)?;
+        let count = with_details(connection, |connection| connection.read(&mut buffer))
+            .with_context(|| format!("{method:?} {url}: response body"))?;
         if count == 0 {
             break;
         }
@@ -1009,7 +1080,7 @@ struct Stream<'a> {
 impl Read for Stream<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         feed_watchdog();
-        match self.connection.read(buffer) {
+        match with_details(self.connection, |connection| connection.read(buffer)) {
             Ok(count) => {
                 self.is_cut |= count == 0 && !buffer.is_empty();
                 self.bytes += count;

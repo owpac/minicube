@@ -467,6 +467,14 @@ struct LogBody<'a> {
     logs: &'a [LogEntry],
 }
 
+/// Message of a log entry: the text, then the uptime of the device in
+/// seconds and the number of Wi-Fi disconnections since the start. The
+/// uptime tells if an error occurs just after a restart. The count tells
+/// if the station lost the Wi-Fi connection before the error.
+pub fn log_message(text: &str, uptime_seconds: u64, wifi_disconnections: u32) -> String {
+    format!("{text} (uptime {uptime_seconds} s, Wi-Fi disconnections {wifi_disconnections})")
+}
+
 /// Body of `POST /api/log`.
 pub fn log_body(entries: &[LogEntry]) -> String {
     // The serialization of these types has no error case.
@@ -883,5 +891,13 @@ mod tests {
         };
         let body = log_body(&[entry]);
         assert!(body.starts_with(r#"{"logs":[{"created_at":1,"id":2,"message":"boot""#));
+    }
+
+    #[test]
+    fn the_log_message_ends_with_the_uptime_and_the_wifi_disconnections() {
+        assert_eq!(
+            log_message("GET /api/display: ESP_ERR_HTTP_CONNECT", 33, 2),
+            "GET /api/display: ESP_ERR_HTTP_CONNECT (uptime 33 s, Wi-Fi disconnections 2)"
+        );
     }
 }

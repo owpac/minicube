@@ -2,14 +2,17 @@
 
 use std::fmt;
 use std::net::Ipv4Addr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
-use esp_idf_svc::eventloop::EspSystemEventLoop;
+use esp_idf_svc::eventloop::{EspSubscription, EspSystemEventLoop, System};
 use esp_idf_svc::hal::modem::WifiModemPeripheral;
 use esp_idf_svc::sys::{self, esp};
 use esp_idf_svc::wifi::{
-    AccessPointConfiguration, AuthMethod, BlockingWifi, ClientConfiguration, Configuration, EspWifi,
+    AccessPointConfiguration, AuthMethod, BlockingWifi, ClientConfiguration, Configuration,
+    EspWifi, WifiEvent,
 };
 use log::{info, warn};
 
@@ -93,6 +96,10 @@ pub struct Network {
     /// Access point that the firmware opened beside the station.
     setup_access_point: Option<AccessPointConfiguration>,
     last_attempt: Instant,
+    /// Number of lost connections of the station since the start.
+    disconnections: Arc<AtomicU32>,
+    /// Keeps the subscription that counts the disconnections.
+    _disconnection_events: EspSubscription<'static, System>,
 }
 
 impl Network {
@@ -120,6 +127,24 @@ impl Network {
         let driver = EspWifi::new(modem, event_loop.clone(), None)?;
         // SAFETY: the Wi-Fi driver is initialized.
         esp!(unsafe { sys::esp_wifi_set_storage(sys::wifi_storage_t_WIFI_STORAGE_RAM) })?;
+        let disconnections = Arc::new(AtomicU32::new(0));
+        let counter = Arc::clone(&disconnections);
+        let mut is_connected = false;
+        let disconnection_events =
+            event_loop.subscribe::<WifiEvent, _>(move |event| match event {
+                WifiEvent::StaConnected(_) => is_connected = true,
+                WifiEvent::StaDisconnected(info) => {
+                    // A failed connection attempt has no connection to
+                    // lose. ASSOC_LEAVE is a stop that the firmware asks.
+                    let is_local_stop = sys::wifi_err_reason_t::from(info.reason())
+                        == sys::wifi_err_reason_t_WIFI_REASON_ASSOC_LEAVE;
+                    if is_connected && !is_local_stop {
+                        counter.fetch_add(1, Ordering::Relaxed);
+                    }
+                    is_connected = false;
+                }
+                _ => {}
+            })?;
         let wifi = BlockingWifi::wrap(driver, event_loop)?;
         let mut network = Self {
             wifi,
@@ -127,6 +152,8 @@ impl Network {
             is_rescue_access_point: false,
             setup_access_point: None,
             last_attempt: Instant::now(),
+            disconnections,
+            _disconnection_events: disconnection_events,
         };
 
         let result = match &credentials {
@@ -167,6 +194,13 @@ impl Network {
             .get_ip_info()
             .ok()
             .map(|info| info.ip)
+    }
+
+    /// Number of lost connections of the station since the start: a
+    /// disconnection after a connection. The count does not include the
+    /// failed connection attempts and the stops that the firmware asks.
+    pub fn disconnections(&self) -> u32 {
+        self.disconnections.load(Ordering::Relaxed)
     }
 
     /// Signal strength of the access point of the station, in dBm.

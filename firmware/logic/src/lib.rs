@@ -13,4 +13,5 @@ pub mod firmware;
 pub mod form;
 pub mod night;
 pub mod settings;
+pub mod transport;
 pub mod trmnl;
