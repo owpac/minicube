@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   release-pr:
-    uses: owpac/actions/.github/workflows/release-pr.yml@57eff494bd1c28db9714a3eca5f689ac8d1620c0 # 2026.12.5
+    uses: owpac/actions/.github/workflows/release-pr.yml@a623dcff1edb4b890555f5b1de589cf0d3c019f4 # 2026.12.6
     with:
       release-app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
       runner-x64: ${{ vars.RUNNER_X64 || 'ubuntu-24.04' }}
