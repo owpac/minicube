@@ -50,6 +50,7 @@ jobs:
         tools/tests/
         .github/dependabot.yml
         .github/workflows/ci.yml
+        .github/workflows/dependabot-merge.yml
       manual-test: true
       check-pull-requests: false
       release-app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}

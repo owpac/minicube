@@ -252,7 +252,9 @@ mise exec -- uv run mypy src tests
 mise exec -- uv run pytest
 ```
 
-The CI (`.github/workflows/ci.yml`) runs these checks, `cargo fmt`, the tests of `minicube-logic` and the build of the firmware. It runs on each push to `main`, and in each pull request that changes the firmware or its tools. Dependabot opens one pull request each month for each ecosystem: the crates, the Python packages and the GitHub actions.
+The CI (`.github/workflows/ci.yml`) runs these checks, `cargo fmt`, the tests of `minicube-logic` and the build of the firmware. It runs in each pull request: the ruleset of `main` requires its 3 jobs. On `main`, it runs after each push that changes a file of the build.
+
+Dependabot opens one pull request each week for each group: the crates, the Python packages, the actions of owpac and the other GitHub actions. If a pull request of Dependabot fixes a security advisory with a new patch or minor version, the workflow `dependabot-merge` enables its auto-merge. GitHub then merges the pull request after the required checks. The repository needs the settings Allow auto-merge and Dependabot security updates.
 
 The commit messages obey [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:`, `docs:`, `refactor:`, `perf:`, `test:`, `build:`, `ci:` or `chore:`, with a scope if it helps (`feat(minicube):`). A `!` after the type marks a breaking change (`feat(minicube)!:`). The changelog of each release comes from these messages.
 
