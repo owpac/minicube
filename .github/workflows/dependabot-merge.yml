@@ -1,0 +1,35 @@
+# Enables the auto-merge of the security updates of Dependabot, with the
+# workflow dependabot-merge.yml of owpac/actions. The default values
+# merge only the security updates to a new patch or minor version. A
+# security update to a new major version waits for a person.
+#
+# GitHub merges the pull request after the checks that the ruleset of
+# main requires. In a pull request that Dependabot did not open, the job
+# shows as skipped.
+#
+# A merged security update goes into the next release of the firmware.
+# marbre then installs this release on the device (OTA). But the release
+# pull request stays a draft until a person tests its candidate on the
+# device (manual-test of release-pr.yml and release.yml).
+#
+# The repository needs these settings: Allow auto-merge, the squash
+# merge and Dependabot security updates. Without Dependabot security
+# updates, Dependabot opens a pull request only on its weekly schedule.
+# The README of owpac/actions gives the details (section "Merge the
+# security updates of Dependabot").
+name: dependabot-merge
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  dependabot-merge:
+    uses: owpac/actions/.github/workflows/dependabot-merge.yml@a623dcff1edb4b890555f5b1de589cf0d3c019f4 # 2026.12.6
+    permissions:
+      contents: write
+      pull-requests: write
+    with:
+      runner-x64: ${{ vars.RUNNER_X64 || 'ubuntu-24.04' }}

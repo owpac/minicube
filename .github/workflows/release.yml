@@ -25,7 +25,7 @@ permissions:
 
 jobs:
   release:
-    uses: owpac/actions/.github/workflows/release-files.yml@57eff494bd1c28db9714a3eca5f689ac8d1620c0 # 2026.12.5
+    uses: owpac/actions/.github/workflows/release-files.yml@a623dcff1edb4b890555f5b1de589cf0d3c019f4 # 2026.12.6
     permissions:
       contents: write
       actions: write
@@ -50,6 +50,7 @@ jobs:
         tools/tests/
         .github/dependabot.yml
         .github/workflows/ci.yml
+        .github/workflows/dependabot-merge.yml
       manual-test: true
       check-pull-requests: false
       release-app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
