@@ -2,6 +2,17 @@
 
 The changes of each release of minicube. The workflow release-pr writes this file.
 
+## [v2027.1.1](https://github.com/owpac/minicube/releases/tag/2027.1.1)
+
+### Features
+
+- **minicube:** add the transport details, the uptime and the Wi-Fi disconnections to the log ([#15](https://github.com/owpac/minicube/pull/15))
+
+### Build and CI
+
+- **deps:** bump the actions group across 2 directories with 1 update ([#17](https://github.com/owpac/minicube/pull/17))
+- merge the security updates of Dependabot with owpac/actions 2026.12.6 ([#18](https://github.com/owpac/minicube/pull/18))
+
 ## [v2026.12.2](https://github.com/owpac/minicube/releases/tag/2026.12.2)
 
 ### Features
